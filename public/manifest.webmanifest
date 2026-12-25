@@ -1,0 +1,52 @@
+{
+  "name": "GovCareer — Verified Indian Jobs & Alerts",
+  "short_name": "GovCareer",
+  "description": "Live verified Indian government, PSU, private, GATE, internship, and research opportunities with automatic deadline cleanup and mobile push alerts.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0f172a",
+  "theme_color": "#1e1b4b",
+  "categories": ["business", "education", "news", "productivity"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Explore Live Jobs",
+      "short_name": "Jobs",
+      "url": "/?tab=explore",
+      "description": "Browse active verified opportunities"
+    },
+    {
+      "name": "Check Eligibility",
+      "short_name": "Eligibility",
+      "url": "/?tab=eligibility",
+      "description": "Run instant rule-based eligibility check"
+    },
+    {
+      "name": "Job Alerts",
+      "short_name": "Alerts",
+      "url": "/?tab=notifications",
+      "description": "View mobile push alerts and deadlines"
+    }
+  ]
+}

@@ -1,0 +1,336 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user career profile and eligibility inputs.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "dob": { "type": "string", "maxLength": 20 },
+        "state": { "type": "string", "maxLength": 80 },
+        "domicile": { "type": "string", "maxLength": 80 },
+        "reservationCategory": { "type": "string", "enum": ["General", "OBC-NCL", "SC", "ST", "EWS", "PwBD", "Prefer not to say"] },
+        "nationality": { "type": "string", "maxLength": 60 },
+        "qualifications": { "type": "array" },
+        "skills": { "type": "array" },
+        "certifications": { "type": "array" },
+        "experienceYears": { "type": "number" },
+        "examScores": { "type": "array" },
+        "preferredCategories": { "type": "array" },
+        "preferredLocations": { "type": "array" },
+        "workModePreference": { "type": "string", "enum": ["any", "onsite", "hybrid", "remote"] },
+        "notificationCategories": { "type": "array" },
+        "pushEnabled": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "fullName", "status", "createdAt", "updatedAt"]
+    },
+    "StaffRole": {
+      "title": "StaffRole",
+      "description": "Authoritative RBAC assignment controlled solely by Super Admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "MODERATOR", "USER"] },
+        "assignedCategories": { "type": "array" },
+        "assignedStates": { "type": "array" },
+        "active": { "type": "boolean" },
+        "grantedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "active", "grantedBy", "updatedAt"]
+    },
+    "Opportunity": {
+      "title": "Opportunity",
+      "description": "Verified or queued Indian career opportunity record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "organisation": { "type": "string", "maxLength": 160 },
+        "department": { "type": "string", "maxLength": 160 },
+        "sector": { "type": "string", "enum": ["government", "private", "psu", "academic", "research"] },
+        "category": { "type": "string", "maxLength": 80 },
+        "states": { "type": "array" },
+        "locationText": { "type": "string", "maxLength": 160 },
+        "workMode": { "type": "string", "enum": ["onsite", "hybrid", "remote", "varies"] },
+        "qualifications": { "type": "array" },
+        "eligibilityGroups": { "type": "array" },
+        "skills": { "type": "array" },
+        "experienceMinYears": { "type": "number" },
+        "experienceMaxYears": { "type": "number" },
+        "minAge": { "type": "number" },
+        "maxAge": { "type": "number" },
+        "minPercentage": { "type": "number" },
+        "salaryText": { "type": "string", "maxLength": 140 },
+        "vacanciesText": { "type": "string", "maxLength": 80 },
+        "applicationStartDate": { "type": "string", "maxLength": 30 },
+        "applicationEndDate": { "type": "string", "maxLength": 30 },
+        "examDate": { "type": "string", "maxLength": 30 },
+        "summary": { "type": "string", "maxLength": 1800 },
+        "sourceName": { "type": "string", "maxLength": 140 },
+        "sourceUrl": { "type": "string", "maxLength": 500 },
+        "notificationUrl": { "type": "string", "maxLength": 500 },
+        "applicationUrl": { "type": "string", "maxLength": 500 },
+        "checksum": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["discovered", "pending_verification", "published", "upcoming", "closing_soon", "closed", "expired", "postponed", "cancelled", "rejected"] },
+        "isVerified": { "type": "boolean" },
+        "isTestData": { "type": "boolean" },
+        "verificationNotes": { "type": "string", "maxLength": 600 },
+        "cancellationReason": { "type": "string", "maxLength": 500 },
+        "postponedNote": { "type": "string", "maxLength": 500 },
+        "sourceHistory": { "type": "array" },
+        "previousChecksum": { "type": "string", "maxLength": 128 },
+        "verifiedBy": { "type": "string", "maxLength": 128 },
+        "verifiedAt": { "type": "string", "format": "date-time" },
+        "lastCheckedAt": { "type": "string", "maxLength": 40 },
+        "version": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "organisation", "sector", "category", "sourceName", "sourceUrl", "status", "isVerified", "isTestData", "createdBy", "createdAt", "updatedAt"]
+    },
+    "RecruitmentSource": {
+      "title": "RecruitmentSource",
+      "description": "Registry of official government, PSU, university, and employer recruitment portals.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 140 },
+        "organisation": { "type": "string", "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 80 },
+        "state": { "type": "string", "maxLength": 80 },
+        "websiteUrl": { "type": "string", "maxLength": 400 },
+        "collectionMethod": { "type": "string", "enum": ["official_portal_manual", "rss_feed", "authorized_api", "email_feed", "pdf_upload"] },
+        "schedule": { "type": "string", "maxLength": 80 },
+        "checkIntervalMinutes": { "type": "number" },
+        "autoCollectEnabled": { "type": "boolean" },
+        "permissionNotes": { "type": "string", "maxLength": 400 },
+        "healthStatus": { "type": "string", "enum": ["healthy", "degraded", "unchecked", "error"] },
+        "lastCheckedAt": { "type": "string", "maxLength": 40 },
+        "lastSuccessfulCollectionAt": { "type": "string", "maxLength": 40 },
+        "lastContentHash": { "type": "string", "maxLength": 128 },
+        "lastRunStatus": { "type": "string", "enum": ["success", "unchanged", "failed", "draft_queued"] },
+        "consecutiveFailures": { "type": "number" },
+        "nextScheduledAt": { "type": "string", "maxLength": 40 },
+        "lastHttpStatus": { "type": "number" },
+        "lastError": { "type": "string", "maxLength": 300 },
+        "checkHistory": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "organisation", "category", "websiteUrl", "collectionMethod", "healthStatus", "active", "createdAt", "updatedAt"]
+    },
+    "SavedOpportunity": {
+      "title": "SavedOpportunity",
+      "description": "Bookmarked career opportunity per authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "opportunityId": { "type": "string", "maxLength": 128 },
+        "opportunityTitle": { "type": "string", "maxLength": 200 },
+        "organisation": { "type": "string", "maxLength": 160 },
+        "applicationEndDate": { "type": "string", "maxLength": 30 },
+        "savedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "opportunityId", "opportunityTitle", "organisation", "savedAt"]
+    },
+    "ApplicationTrack": {
+      "title": "ApplicationTrack",
+      "description": "External application tracking record maintained by the user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "opportunityId": { "type": "string", "maxLength": 128 },
+        "opportunityTitle": { "type": "string", "maxLength": 200 },
+        "organisation": { "type": "string", "maxLength": 160 },
+        "applicationUrl": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["interested", "preparing", "applied_externally", "admit_card", "exam_completed", "result_awaited", "selected", "rejected"] },
+        "appliedDate": { "type": "string", "maxLength": 30 },
+        "nextDeadline": { "type": "string", "maxLength": 30 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "opportunityId", "opportunityTitle", "organisation", "status", "createdAt", "updatedAt"]
+    },
+    "LinkReport": {
+      "title": "LinkReport",
+      "description": "User-submitted report of an incorrect or broken application URL.",
+      "type": "object",
+      "properties": {
+        "opportunityId": { "type": "string", "maxLength": 128 },
+        "opportunityTitle": { "type": "string", "maxLength": 200 },
+        "reportedUrl": { "type": "string", "maxLength": 500 },
+        "reason": { "type": "string", "enum": ["broken_link", "wrong_portal", "expired_listing", "misleading_info", "duplicate"] },
+        "details": { "type": "string", "maxLength": 800 },
+        "reporterId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["open", "reviewing", "resolved", "dismissed"] },
+        "resolutionNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["opportunityId", "opportunityTitle", "reason", "reporterId", "status", "createdAt", "updatedAt"]
+    },
+    "ExamCalendarItem": {
+      "title": "ExamCalendarItem",
+      "description": "Reference exam and admission calendar entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "examName": { "type": "string", "maxLength": 160 },
+        "conductingBody": { "type": "string", "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 80 },
+        "stage": { "type": "string", "maxLength": 80 },
+        "expectedDate": { "type": "string", "maxLength": 40 },
+        "officialUrl": { "type": "string", "maxLength": 400 },
+        "isConfirmed": { "type": "boolean" },
+        "isTestData": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "examName", "conductingBody", "category", "expectedDate", "officialUrl", "isConfirmed", "isTestData", "updatedAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "In-app alert targeted to a user or ALL subscribers.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "maxLength": 600 },
+        "category": { "type": "string", "maxLength": 60 },
+        "opportunityId": { "type": "string", "maxLength": 128 },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "message", "category", "isRead", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only security and moderation audit log.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "actorRole": { "type": "string", "maxLength": 30 },
+        "action": { "type": "string", "maxLength": 80 },
+        "targetType": { "type": "string", "maxLength": 60 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "actorRole", "action", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "CollectionRun": {
+      "title": "CollectionRun",
+      "description": "Immutable log of each automated or manual recruitment source collection attempt.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "sourceId": { "type": "string", "maxLength": 128 },
+        "sourceName": { "type": "string", "maxLength": 140 },
+        "sourceUrl": { "type": "string", "maxLength": 500 },
+        "triggerType": { "type": "string", "enum": ["scheduled", "manual", "retry"] },
+        "status": { "type": "string", "enum": ["success", "unchanged", "failed", "draft_queued"] },
+        "httpStatus": { "type": "number" },
+        "contentType": { "type": "string", "maxLength": 120 },
+        "bytesFetched": { "type": "number" },
+        "contentHash": { "type": "string", "maxLength": 128 },
+        "durationMs": { "type": "number" },
+        "retryCount": { "type": "number" },
+        "detectedDraftTitle": { "type": "string", "maxLength": 200 },
+        "errorMessage": { "type": "string", "maxLength": 400 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "sourceId", "sourceName", "sourceUrl", "triggerType", "status", "createdAt"]
+    },
+    "AppRelease": {
+      "title": "AppRelease",
+      "description": "Approved or draft Android APK release metadata (binaries stored externally in object storage).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "versionName": { "type": "string", "maxLength": 40 },
+        "versionCode": { "type": "number" },
+        "releaseDate": { "type": "string", "maxLength": 30 },
+        "minAndroidVersion": { "type": "string", "maxLength": 40 },
+        "packageName": { "type": "string", "maxLength": 120 },
+        "signingCertSha256": { "type": "string", "maxLength": 128 },
+        "fileSizeBytes": { "type": "number" },
+        "sha256Checksum": { "type": "string", "maxLength": 128 },
+        "objectStorageUrl": { "type": "string", "maxLength": 600 },
+        "releaseNotes": { "type": "string", "maxLength": 2000 },
+        "updateType": { "type": "string", "enum": ["optional", "critical"] },
+        "status": { "type": "string", "enum": ["draft", "approved", "disabled", "archived"] },
+        "isCurrent": { "type": "boolean" },
+        "downloadCount": { "type": "number" },
+        "malwareScanStatus": { "type": "string", "enum": ["not_configured", "pending", "clean", "flagged"] },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "versionName", "versionCode", "releaseDate", "minAndroidVersion", "packageName", "signingCertSha256", "fileSizeBytes", "sha256Checksum", "objectStorageUrl", "updateType", "status", "isCurrent", "downloadCount", "malwareScanStatus", "createdBy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user career profiles protected by owner/admin PII isolation."
+    },
+    "/staff_roles/{userId}": {
+      "schema": { "$ref": "#/entities/StaffRole" },
+      "description": "Authoritative role-based access records managed exclusively by Super Admin."
+    },
+    "/opportunities/{oppId}": {
+      "schema": { "$ref": "#/entities/Opportunity" },
+      "description": "Opportunities catalog; non-published drafts are staff-only."
+    },
+    "/sources/{sourceId}": {
+      "schema": { "$ref": "#/entities/RecruitmentSource" },
+      "description": "Official recruitment portal registry."
+    },
+    "/saved_opportunities/{savedId}": {
+      "schema": { "$ref": "#/entities/SavedOpportunity" },
+      "description": "Per-user saved opportunities."
+    },
+    "/applications/{appId}": {
+      "schema": { "$ref": "#/entities/ApplicationTrack" },
+      "description": "Per-user external application tracking entries."
+    },
+    "/link_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/LinkReport" },
+      "description": "User-submitted reports for incorrect or broken links."
+    },
+    "/exam_calendar/{examId}": {
+      "schema": { "$ref": "#/entities/ExamCalendarItem" },
+      "description": "Reference exam and admission calendar items."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "User-scoped and broadcast notifications."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only moderation and administration audit trail."
+    },
+    "/collection_runs/{runId}": {
+      "schema": { "$ref": "#/entities/CollectionRun" },
+      "description": "Append-only automated and manual source collection run history and failure logs."
+    },
+    "/app_releases/{releaseId}": {
+      "schema": { "$ref": "#/entities/AppRelease" },
+      "description": "Verified Android APK release metadata controlled exclusively by Super Admin."
+    }
+  }
+}

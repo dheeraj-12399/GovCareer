@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">GovCareer</string>
+    <string name="tagline">Every Opportunity. Every Career. One Platform.</string>
+    <string name="disclaimer">GovCareer is an independent career information platform, not an official government website or recruitment authority.</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "GovCareer",
+  "description": "Independent Indian career discovery platform covering central and state government jobs, PSUs, private sector, GATE, internships, apprenticeships, and research opportunities with verified official links and deterministic eligibility checking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
