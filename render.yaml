@@ -1,0 +1,29 @@
+# Render.com one-click HTTPS hosting blueprint for GovCareer
+services:
+  - type: web
+    name: govcareer
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    disk:
+      name: govcareer-data
+      mountPath: /app/data
+      sizeGB: 2
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "3000"
+      - key: GOVCAREER_DB_PATH
+        value: /app/data/govcareer.db
+      - key: ADMIN_EMAIL
+        value: admin@govcareer.local
+      - key: ADMIN_PASSWORD
+        generateValue: true
+      - key: SUPER_ADMIN_EMAIL
+        value: dheerajchukka886@gmail.com
+      # Optional: add these securely in the Render Dashboard (NEVER commit secrets!)
+      # - FIREBASE_SERVICE_ACCOUNT_JSON
+      # - GEMINI_API_KEY
+      # - TELEGRAM_BOT_TOKEN
+      # - TELEGRAM_CHAT_ID

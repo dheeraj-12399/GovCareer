@@ -53,6 +53,8 @@ export interface UserProfile {
   uid: string;
   email: string;
   fullName: string;
+  photoURL?: string;
+  authProvider?: 'google' | 'password' | string;
   dob?: string;
   state?: string;
   domicile?: string;
@@ -115,6 +117,8 @@ export interface Opportunity {
   department?: string;
   sector: OpportunitySector;
   category: string;
+  subCategory?: string;
+  noticeType?: 'new' | 'corrigendum' | 'extended' | 'postponed' | 'cancelled' | string;
   states?: string[];
   locationText?: string;
   workMode?: 'onsite' | 'hybrid' | 'remote' | 'varies';

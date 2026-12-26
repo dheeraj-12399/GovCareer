@@ -1,4 +1,9 @@
+import crypto from 'node:crypto';
 import webpush from 'web-push';
+import { initializeApp, getApps, cert, type App as AdminApp } from 'firebase-admin/app';
+import { getMessaging } from 'firebase-admin/messaging';
+import { getAuth } from 'firebase-admin/auth';
+import firebaseConfig from '../firebase-applet-config.json';
 import {
   createNotificationRecord,
   getDb,
@@ -15,6 +20,71 @@ interface VapidConfig {
 }
 
 let cachedVapid: VapidConfig | null = null;
+const ADMIN_APP_NAME = 'govcareer-firebase-admin';
+let fcmAdminError = '';
+
+// Auth-only Firebase Admin app (uses projectId ONLY — verifies Firebase ID tokens with ZERO secrets required!)
+let authAdminApp: AdminApp | null = null;
+export function getFirebaseAuthAdmin() {
+  if (authAdminApp) return authAdminApp;
+  const existing = getApps().find((a) => a.name === 'govcareer-auth-verify');
+  if (existing) {
+    authAdminApp = existing;
+    return existing;
+  }
+  authAdminApp = initializeApp(
+    { projectId: firebaseConfig.projectId },
+    'govcareer-auth-verify'
+  );
+  return authAdminApp;
+}
+
+export async function verifyFirebaseIdToken(idToken: string) {
+  const app = getFirebaseAuthAdmin();
+  return getAuth(app).verifyIdToken(idToken);
+}
+
+// Separate FCM Admin app using FIREBASE_SERVICE_ACCOUNT_JSON strictly from server env (NEVER committed or exposed!)
+export function getFcmAdminApp(): AdminApp | null {
+  const existing = getApps().find((a) => a.name === ADMIN_APP_NAME);
+  if (existing) return existing;
+
+  const rawJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON ?? '').trim();
+  if (!rawJson) {
+    fcmAdminError = 'FIREBASE_SERVICE_ACCOUNT_JSON not configured in server environment (FCM HTTP v1 standby; VAPID Web Push is active).';
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(rawJson) as {
+      project_id?: string;
+      client_email?: string;
+      private_key?: string;
+    };
+    if (!parsed.project_id || !parsed.client_email || !parsed.private_key) {
+      fcmAdminError = 'FIREBASE_SERVICE_ACCOUNT_JSON missing project_id, client_email, or private_key.';
+      return null;
+    }
+    if (parsed.project_id !== firebaseConfig.projectId) {
+      fcmAdminError = `Service account project_id (${parsed.project_id}) does not match ${firebaseConfig.projectId}.`;
+      return null;
+    }
+    fcmAdminError = '';
+    return initializeApp(
+      {
+        credential: cert({
+          projectId: parsed.project_id,
+          clientEmail: parsed.client_email,
+          privateKey: parsed.private_key.replace(/\\n/g, '\n'),
+        }),
+        projectId: parsed.project_id,
+      },
+      ADMIN_APP_NAME
+    );
+  } catch {
+    fcmAdminError = 'FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON.';
+    return null;
+  }
+}
 
 export function getOrInitVapidConfig(): VapidConfig {
   if (cachedVapid) return cachedVapid;
@@ -48,25 +118,92 @@ export function getOrInitVapidConfig(): VapidConfig {
 
 export function getPushPublicStatus() {
   const vapid = getOrInitVapidConfig();
+  const fcmApp = getFcmAdminApp();
   const db = getDb();
-  const countRow = db
+  const webSubRow = db
     .prepare('SELECT COUNT(*) as cnt FROM push_subscriptions WHERE active = 1')
+    .get() as { cnt: number };
+  const fcmTokRow = db
+    .prepare('SELECT COUNT(*) as cnt FROM device_tokens WHERE active = 1')
+    .get() as { cnt: number };
+  const androidTokRow = db
+    .prepare("SELECT COUNT(*) as cnt FROM device_tokens WHERE active = 1 AND platform = 'android'")
     .get() as { cnt: number };
 
   const telegramEnabled = getSetting('telegramEnabled', 'false') === 'true';
   const telegramConfigured = Boolean(
-    getSetting('telegramBotToken', '').trim() && getSetting('telegramChatId', '').trim()
+    (process.env.TELEGRAM_BOT_TOKEN || getSetting('telegramBotToken', '')).trim() &&
+      (process.env.TELEGRAM_CHAT_ID || getSetting('telegramChatId', '')).trim()
   );
 
   return {
     webPushReady: true,
     vapidPublicKey: vapid.publicKey,
     serviceWorkerUrl: '/sw.js',
-    activeSubscriptions: Number(countRow.cnt ?? 0),
+    activeSubscriptions: Number(webSubRow.cnt ?? 0),
+    fcmHttpV1Ready: Boolean(fcmApp),
+    fcmError: fcmApp ? '' : fcmAdminError,
+    registeredDeviceTokens: Number(fcmTokRow.cnt ?? 0),
+    registeredAndroidDevices: Number(androidTokRow.cnt ?? 0),
+    firebaseProjectId: firebaseConfig.projectId,
+    androidChannelId: 'gov_jobs_verified',
     telegramEnabled,
     telegramConfigured,
     checkedAt: new Date().toISOString(),
   };
+}
+
+export function saveDeviceToken(input: {
+  userId?: string;
+  token: string;
+  platform: 'android' | 'web';
+  deviceModel?: string;
+  appVersion?: string;
+  categories?: string[];
+  states?: string[];
+}): { tokenHash: string; active: boolean } {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const tokenHash = crypto.createHash('sha256').update(input.token.trim()).digest('hex').slice(0, 32);
+  const catsJson = JSON.stringify((input.categories ?? []).slice(0, 25));
+  const statesJson = JSON.stringify((input.states ?? []).slice(0, 40));
+
+  db.prepare(
+    `INSERT INTO device_tokens (tokenHash, userId, token, platform, deviceModel, appVersion, categories, states, active, createdAt, updatedAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+     ON CONFLICT(tokenHash) DO UPDATE SET
+       userId = CASE WHEN excluded.userId != '' THEN excluded.userId ELSE device_tokens.userId END,
+       platform = excluded.platform,
+       deviceModel = CASE WHEN excluded.deviceModel != '' THEN excluded.deviceModel ELSE device_tokens.deviceModel END,
+       appVersion = CASE WHEN excluded.appVersion != '' THEN excluded.appVersion ELSE device_tokens.appVersion END,
+       categories = CASE WHEN excluded.categories != '[]' THEN excluded.categories ELSE device_tokens.categories END,
+       states = CASE WHEN excluded.states != '[]' THEN excluded.states ELSE device_tokens.states END,
+       active = 1,
+       updatedAt = excluded.updatedAt`
+  ).run(
+    tokenHash,
+    input.userId ?? '',
+    input.token.trim(),
+    input.platform,
+    (input.deviceModel ?? '').slice(0, 120),
+    (input.appVersion ?? '').slice(0, 40),
+    catsJson,
+    statesJson,
+    now,
+    now
+  );
+
+  if (input.userId) {
+    db.prepare('UPDATE users SET pushEnabled = 1, updatedAt = ? WHERE uid = ?').run(now, input.userId);
+  }
+  return { tokenHash, active: true };
+}
+
+export function deactivateDeviceToken(token: string): void {
+  const tokenHash = crypto.createHash('sha256').update(token.trim()).digest('hex').slice(0, 32);
+  getDb()
+    .prepare('UPDATE device_tokens SET active = 0, updatedAt = ? WHERE tokenHash = ?')
+    .run(new Date().toISOString(), tokenHash);
 }
 
 export function savePushSubscription(input: {
@@ -139,11 +276,16 @@ export interface MobileAlertPayload {
   officialUrl?: string;
   states?: string[];
   targetUserId?: string;
+  topic?: string;
   skipInApp?: boolean;
+  createdBy?: string;
+  recordCampaign?: boolean;
 }
 
 export interface PushDispatchResult {
   inAppCreated: boolean;
+  fcmSent: number;
+  fcmFailed: number;
   pushSent: number;
   pushFailed: number;
   deactivated: number;
@@ -190,8 +332,9 @@ export async function dispatchMobileAlert(payload: MobileAlertPayload): Promise<
   const vapid = getOrInitVapidConfig();
   webpush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
   const db = getDb();
+  const now = new Date().toISOString();
 
-  // 1. Always create in-app notification + SSE push so web & mobile users see it immediately
+  // 1. In-app notification + SSE push
   let inAppCreated = false;
   if (!payload.skipInApp) {
     const target = payload.targetUserId || 'ALL';
@@ -207,12 +350,119 @@ export async function dispatchMobileAlert(payload: MobileAlertPayload): Promise<
     broadcastEvent('notification_created', { notification: notif }, target);
   }
 
-  // 2. Select matching active Web Push subscriptions
+  // 2. Native Android + Web FCM HTTP v1 delivery (when FIREBASE_SERVICE_ACCOUNT_JSON is set)
+  let fcmSent = 0;
+  let fcmFailed = 0;
+  let deactivated = 0;
+  const fcmApp = getFcmAdminApp();
+  if (fcmApp) {
+    const messaging = getMessaging(fcmApp);
+    const deepLink = payload.opportunityId
+      ? `govcareer://opportunity/${payload.opportunityId}`
+      : 'govcareer://notifications';
+
+    if (payload.topic) {
+      try {
+        const safeTopic = payload.topic.toLowerCase().replace(/[^a-z0-9\-_.~%]+/g, '_').slice(0, 120);
+        await messaging.send({
+          topic: safeTopic,
+          notification: { title: payload.title.slice(0, 140), body: payload.body.slice(0, 240) },
+          data: {
+            title: payload.title.slice(0, 140),
+            body: payload.body.slice(0, 240),
+            category: payload.category,
+            opportunityId: payload.opportunityId ?? '',
+            officialUrl: payload.officialUrl ?? '',
+            deepLink,
+          },
+          android: {
+            priority: 'high',
+            notification: {
+              channelId: 'gov_jobs_verified',
+              priority: 'high',
+              defaultSound: true,
+            },
+          },
+        });
+        fcmSent += 1;
+      } catch {
+        fcmFailed += 1;
+      }
+    } else {
+      const fcmRows = (
+        payload.targetUserId && payload.targetUserId !== 'ALL'
+          ? db.prepare('SELECT * FROM device_tokens WHERE active = 1 AND userId = ?').all(payload.targetUserId)
+          : db.prepare('SELECT * FROM device_tokens WHERE active = 1').all()
+      ) as Array<Record<string, unknown>>;
+
+      const matching = fcmRows.filter((r) => {
+        if (payload.targetUserId && payload.targetUserId !== 'ALL') return true;
+        let cats: string[] = [];
+        try {
+          cats = JSON.parse(String(r.categories || '[]'));
+        } catch {
+          cats = [];
+        }
+        return (
+          cats.length === 0 ||
+          payload.category === 'System' ||
+          payload.category === 'Broadcast' ||
+          cats.some((c) => c.toLowerCase() === payload.category.toLowerCase())
+        );
+      });
+
+      for (let i = 0; i < matching.length; i += 500) {
+        const batch = matching.slice(i, i + 500);
+        try {
+          const resp = await messaging.sendEachForMulticast({
+            tokens: batch.map((b) => String(b.token)),
+            notification: {
+              title: payload.title.slice(0, 140),
+              body: payload.body.slice(0, 240),
+            },
+            data: {
+              title: payload.title.slice(0, 140),
+              body: payload.body.slice(0, 240),
+              category: payload.category,
+              opportunityId: payload.opportunityId ?? '',
+              officialUrl: payload.officialUrl ?? '',
+              deepLink,
+            },
+            android: {
+              priority: 'high',
+              notification: {
+                channelId: 'gov_jobs_verified',
+                priority: 'high',
+                defaultSound: true,
+              },
+            },
+          });
+          fcmSent += resp.successCount;
+          fcmFailed += resp.failureCount;
+          resp.responses.forEach((r, idx) => {
+            const code = r.error?.code ?? '';
+            if (
+              code === 'messaging/registration-token-not-registered' ||
+              code === 'messaging/invalid-registration-token'
+            ) {
+              db.prepare('UPDATE device_tokens SET active = 0, updatedAt = ? WHERE tokenHash = ?').run(
+                now,
+                String(batch[idx].tokenHash)
+              );
+              deactivated += 1;
+            }
+          });
+        } catch {
+          fcmFailed += batch.length;
+        }
+      }
+    }
+  }
+
+  // 3. RFC 8291 VAPID Web Push (works on Android Chrome, Desktop & iOS PWA zero-config!)
   const rows = (
     payload.targetUserId && payload.targetUserId !== 'ALL'
-      ? db
-          .prepare('SELECT * FROM push_subscriptions WHERE active = 1 AND userId = ?')
-          .all(payload.targetUserId)
+      ? db.prepare('SELECT * FROM push_subscriptions WHERE active = 1 AND userId = ?').all(payload.targetUserId)
       : db.prepare('SELECT * FROM push_subscriptions WHERE active = 1').all()
   ) as Array<Record<string, unknown>>;
 
@@ -253,8 +503,6 @@ export async function dispatchMobileAlert(payload: MobileAlertPayload): Promise<
 
   let pushSent = 0;
   let pushFailed = 0;
-  let deactivated = 0;
-  const now = new Date().toISOString();
 
   await Promise.allSettled(
     targets.map(async (sub) => {
@@ -262,10 +510,7 @@ export async function dispatchMobileAlert(payload: MobileAlertPayload): Promise<
         await webpush.sendNotification(
           {
             endpoint: String(sub.endpoint),
-            keys: {
-              p256dh: String(sub.p256dh),
-              auth: String(sub.auth),
-            },
+            keys: { p256dh: String(sub.p256dh), auth: String(sub.auth) },
           },
           pushJson,
           { TTL: 86_400 }
@@ -285,18 +530,48 @@ export async function dispatchMobileAlert(payload: MobileAlertPayload): Promise<
     })
   );
 
-  // 3. Optional Telegram mobile channel push
+  // 4. Optional Telegram channel push
   const tg = await sendTelegramMobileAlert(payload);
+
+  // 5. Log campaign history for Admin Dashboard
+  if (payload.recordCampaign) {
+    db.prepare(
+      `INSERT INTO notification_campaigns (
+        id, title, body, category, opportunityId, targetTopic,
+        inAppCreated, fcmSent, fcmFailed, webPushSent, webPushFailed,
+        telegramSent, createdBy, createdAt
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      makeId('cmp'),
+      payload.title.slice(0, 160),
+      payload.body.slice(0, 600),
+      payload.category.slice(0, 80),
+      payload.opportunityId ?? '',
+      payload.topic ?? '',
+      inAppCreated ? 1 : 0,
+      fcmSent,
+      fcmFailed,
+      pushSent,
+      pushFailed,
+      tg.sent ? 1 : 0,
+      payload.createdBy ?? 'system',
+      now
+    );
+  }
 
   const parts: string[] = [];
   if (inAppCreated) parts.push('in-app alert saved');
-  if (pushSent > 0) parts.push(`Web Push sent to ${pushSent} device(s)`);
-  else if (targets.length === 0) parts.push('no mobile Web Push subscribers matched yet');
-  else parts.push(`${pushFailed} Web Push delivery attempt(s) failed`);
-  if (tg.sent) parts.push('Telegram mobile channel notified');
+  if (fcmSent > 0) parts.push(`FCM sent to ${fcmSent} Android/device(s)`);
+  if (pushSent > 0) parts.push(`Web Push sent to ${pushSent} browser(s)`);
+  if (tg.sent) parts.push('Telegram notified');
+  if (fcmSent === 0 && pushSent === 0 && !tg.sent) {
+    parts.push('no matching push devices subscribed yet');
+  }
 
   return {
     inAppCreated,
+    fcmSent,
+    fcmFailed,
     pushSent,
     pushFailed,
     deactivated,

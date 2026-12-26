@@ -6,3 +6,12 @@ coverage/
 *.log
 .env*
 !.env.example
+data/*.db
+data/*.db-shm
+data/*.db-wal
+*.jks
+*.keystore
+*.apk
+android_app/app/google-services.json
+*service-account*.json
+firebase-adminsdk-*.json

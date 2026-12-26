@@ -27,7 +27,7 @@ export const LIVE_REAL_FEEDS: LiveFeedDefinition[] = [
     type: 'rss_indian_govt',
     url: 'https://www.freejobalert.com/feed/',
     sector: 'government',
-    defaultCategory: 'Government Jobs',
+    defaultCategory: 'Central Government',
   },
   {
     id: 'feed-govtjobsdiary',
@@ -36,6 +36,22 @@ export const LIVE_REAL_FEEDS: LiveFeedDefinition[] = [
     url: 'https://govtjobsdiary.com/feed',
     sector: 'psu',
     defaultCategory: 'Central Government',
+  },
+  {
+    id: 'feed-defence-agniveer',
+    name: 'Indian Army, Agniveer, Navy & Air Force Monitor',
+    type: 'rss_indian_govt',
+    url: 'https://news.google.com/rss/search?q=%28%22Agniveer%22+OR+%22Indian+Army+recruitment%22+OR+%22Agniveervayu%22+OR+%22Indian+Navy+recruitment%22+OR+%22Coast+Guard+recruitment%22+OR+%22Territorial+Army%22%29+2026+OR+2027&hl=en-IN&gl=IN&ceid=IN:en',
+    sector: 'government',
+    defaultCategory: 'Indian Army & Agniveer',
+  },
+  {
+    id: 'feed-capf-ssc-upsc',
+    name: 'UPSC, SSC, RRB, IBPS & CAPF Monitor',
+    type: 'rss_indian_govt',
+    url: 'https://news.google.com/rss/search?q=%28%22SSC+recruitment%22+OR+%22UPSC+notification%22+OR+%22RRB+recruitment%22+OR+%22IBPS+recruitment%22+OR+%22CRPF+recruitment%22+OR+%22BSF+recruitment%22+OR+%22CISF+recruitment%22+OR+%22GATE+2027%22%29&hl=en-IN&gl=IN&ceid=IN:en',
+    sector: 'government',
+    defaultCategory: 'UPSC, SSC & State PSC',
   },
   {
     id: 'feed-remotive',
@@ -118,7 +134,6 @@ function extractDates(text: string): { startDate: string; endDate: string } {
   let startDate = '';
   let endDate = '';
 
-  // Range: "from 21 December 2026 to 06 January 2027"
   const rangeMatch = text.match(
     /from\s+(\d{1,2})\s+([A-Za-z]+)(?:\s+(\d{4}))?\s+(?:to|till|until|-|–)\s+(\d{1,2})\s+([A-Za-z]+)(?:\s+(\d{4}))?/i
   );
@@ -130,7 +145,6 @@ function extractDates(text: string): { startDate: string; endDate: string } {
     return { startDate, endDate };
   }
 
-  // Deadline: "deadline is 26 December 2026" / "last date: 15 January 2027" / "Apply Before 26 December"
   const endMatch = text.match(
     /(?:deadline(?:\s+is)?|last date(?:\s+is|\s+to apply)?|apply\s+before|closes?\s+on|till|until)\s*[:–-]?\s*(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+)(?:\s+(\d{4}))?/i
   );
@@ -138,7 +152,6 @@ function extractDates(text: string): { startDate: string; endDate: string } {
     endDate = parseDateToken(endMatch[1], endMatch[2], endMatch[3]);
   }
 
-  // Numeric format: DD-MM-YYYY or DD/MM/YYYY
   if (!endDate) {
     const numMatch = text.match(
       /(?:last date|deadline|apply before|closes?)\s*[:–-]?\s*(\d{2})[-/](\d{2})[-/](\d{4})/i
@@ -154,13 +167,21 @@ function extractDates(text: string): { startDate: string; endDate: string } {
   return { startDate, endDate };
 }
 
-function extractOfficialUrl(text: string, fallbackUrl: string): { url: string; sourceIsOfficial: boolean } {
-  // Prefer official Indian institutional domains explicitly cited in the notice
+function detectNoticeType(text: string): 'new' | 'corrigendum' | 'extended' | 'postponed' | 'cancelled' {
+  const t = text.toLowerCase();
+  if (/\b(cancelled|canceled|withdrawn)\b/.test(t)) return 'cancelled';
+  if (/\b(postponed|deferred|rescheduled)\b/.test(t)) return 'postponed';
+  if (/\b(corrigendum|amendment|addendum|revised notice)\b/.test(t)) return 'corrigendum';
+  if (/\b(last date extended|deadline extended|extended till|extension)\b/.test(t)) return 'extended';
+  return 'new';
+}
+
+function extractOfficialUrl(text: string, fallbackUrl: string, category: string): { url: string; sourceIsOfficial: boolean } {
   const explicitGov = text.match(
-    /\b((?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:gov\.in|nic\.in|ac\.in|edu\.in|res\.in|org\.in|co\.in|in))\b/gi
+    /\b((?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:gov\.in|nic\.in|ac\.in|edu\.in|res\.in|cdac\.in|org\.in))\b/gi
   );
   if (explicitGov) {
-    const blocked = ['freejobalert.com', 'indgovtjobs.in', 'govtjobsdiary.com', 'blogger.com'];
+    const blocked = ['freejobalert.com', 'indgovtjobs.in', 'govtjobsdiary.com', 'blogger.com', 'google.com'];
     for (const candidate of explicitGov) {
       const cleaned = candidate.replace(/[.,;)]+$/, '').toLowerCase();
       if (blocked.some((b) => cleaned.includes(b))) continue;
@@ -168,7 +189,7 @@ function extractOfficialUrl(text: string, fallbackUrl: string): { url: string; s
       const full = cleaned.startsWith('http') ? cleaned : `https://${cleaned}`;
       try {
         const u = new URL(full);
-        if (/\.(gov\.in|nic\.in|ac\.in|edu\.in|res\.in)$/i.test(u.hostname)) {
+        if (/\.(gov\.in|nic\.in|ac\.in|edu\.in|res\.in|cdac\.in)$/i.test(u.hostname)) {
           return { url: u.toString(), sourceIsOfficial: true };
         }
       } catch {
@@ -176,6 +197,22 @@ function extractOfficialUrl(text: string, fallbackUrl: string): { url: string; s
       }
     }
   }
+
+  // Fallback mapping strictly to the verified parent official portal for Defence notices
+  const t = text.toLowerCase();
+  if (t.includes('joinindianarmy') || category === 'Indian Army & Agniveer') {
+    if (/\b(territorial army)\b/.test(t)) return { url: 'https://www.jointerritorialarmy.gov.in/', sourceIsOfficial: true };
+    if (/\b(agniveer|indian army|join indian army)\b/.test(t)) return { url: 'https://joinindianarmy.nic.in/', sourceIsOfficial: true };
+  }
+  if (category === 'Indian Navy') return { url: 'https://www.joinindiannavy.gov.in/', sourceIsOfficial: true };
+  if (category === 'Air Force & Agniveervayu') {
+    return {
+      url: t.includes('afcat') ? 'https://afcat.cdac.in/AFCAT/' : 'https://agnipathvayu.cdac.in/',
+      sourceIsOfficial: true,
+    };
+  }
+  if (category === 'Indian Coast Guard') return { url: 'https://joinindiancoastguard.cdac.in/', sourceIsOfficial: true };
+
   return { url: fallbackUrl, sourceIsOfficial: false };
 }
 
@@ -187,29 +224,66 @@ function extractVacancies(text: string): string {
   return '';
 }
 
-function extractOrganisation(title: string, desc: string): string {
+function extractOrganisation(title: string, desc: string, fallbackCat: string): string {
   const descMatch = desc.match(/^([^.]{3,95}?)\s+(?:has published|has invited|has released|invites applications|announced)/i);
   if (descMatch) return descMatch[1].trim().slice(0, 120);
   const titleMatch = title.match(/^([^–:|]{3,80}?)\s+(?:Recruitment|Notification|Vacancy|Jobs|Walk-?in|Apprentice)/i);
   if (titleMatch) return titleMatch[1].trim().slice(0, 120);
-  return 'Official Recruiting Authority';
+  return fallbackCat;
 }
 
-function detectSectorAndCategory(text: string, fallbackSector: 'government' | 'psu' | 'private'): {
+function detectSectorAndCategory(
+  text: string,
+  fallbackSector: 'government' | 'psu' | 'private'
+): {
   sector: 'government' | 'psu' | 'private' | 'academic' | 'research';
   category: string;
+  subCategory: string;
 } {
   const t = text.toLowerCase();
-  if (/\b(railway|rrb|rrc|indian railways|metro)\b/.test(t)) return { sector: 'government', category: 'Railways & RRB' };
-  if (/\b(ibps|sbi|rbi|bank|nabard|lic|insurance)\b/.test(t)) return { sector: 'psu', category: 'Banking & Insurance' };
-  if (/\b(army|navy|air force|drdo|isro|crpf|bsf|cisf|police|defence|nda|cds|agniveer)\b/.test(t)) return { sector: 'government', category: 'Police & Defence' };
-  if (/\b(apprentice|nats|naps|iti)\b/.test(t)) return { sector: 'government', category: 'Apprenticeships (NATS/NAPS)' };
-  if (/\b(jrf|srf|fellowship|research|phd|scientist)\b/.test(t)) return { sector: 'research', category: 'Research, JRF, SRF & PhD' };
-  if (/\b(professor|faculty|lecturer|teacher|registrar|university|college|school|iit|nit|aiims|cluj)\b/.test(t)) return { sector: 'academic', category: 'Teaching & Faculty' };
-  if (/\b(medical|doctor|nurse|ayush|hospital|pharmacist|health|mbbs)\b/.test(t)) return { sector: 'government', category: 'Healthcare & Education' };
-  if (/\b(nhpc|ntpc|bhel|ongc|iocl|gail|sail|bpcl|hpcl|bel|hal|psu|powergrid|coal india)\b/.test(t)) return { sector: 'psu', category: 'PSUs & Public Sector' };
-  if (/\b(upsc|ssc|psc|high court|court|collector|district|zilla parishad|municipal|corporation)\b/.test(t)) return { sector: 'government', category: 'UPSC, SSC & State PSC' };
-  return { sector: fallbackSector, category: fallbackSector === 'psu' ? 'PSUs & Public Sector' : 'Central Government' };
+
+  // Granular Defence & Agniveer detection FIRST!
+  if (/\b(agniveervayu|agniveer vayu|air force|iaf|afcat)\b/.test(t)) {
+    const sub = t.includes('agniveer') ? 'Agniveervayu' : t.includes('afcat') ? 'AFCAT' : 'Indian Air Force';
+    return { sector: 'government', category: 'Air Force & Agniveervayu', subCategory: sub };
+  }
+  if (/\b(indian navy|joinindiannavy|navy agniveer|ssr|navy mr|sailor)\b/.test(t)) {
+    const sub = t.includes('agniveer') ? 'Navy Agniveer SSR/MR' : 'Indian Navy';
+    return { sector: 'government', category: 'Indian Navy', subCategory: sub };
+  }
+  if (/\b(coast guard|navik|yantrik|joinindiancoastguard)\b/.test(t)) {
+    return { sector: 'government', category: 'Indian Coast Guard', subCategory: t.includes('navik') ? 'Navik' : t.includes('yantrik') ? 'Yantrik' : 'Coast Guard' };
+  }
+  if (/\b(territorial army)\b/.test(t)) {
+    return { sector: 'government', category: 'Indian Army & Agniveer', subCategory: 'Territorial Army' };
+  }
+  if (/\b(indian army|army agniveer|agniveer gd|agniveer tech|agniveer clerk|store keeper|agniveer tradesmen|joinindianarmy|agnipath)\b/.test(t)) {
+    let sub = 'Indian Army';
+    if (/\b(gd|general duty)\b/.test(t)) sub = 'Agniveer GD';
+    else if (/\b(technical|tech)\b/.test(t)) sub = 'Agniveer Technical';
+    else if (/\b(clerk|store keeper|skt)\b/.test(t)) sub = 'Agniveer Clerk / SKT';
+    else if (/\b(tradesmen|tradesman)\b/.test(t)) sub = 'Agniveer Tradesmen';
+    else if (/\bagniveer\b/.test(t)) sub = 'Agniveer';
+    return { sector: 'government', category: 'Indian Army & Agniveer', subCategory: sub };
+  }
+  if (/\b(capf|crpf|bsf|cisf|itbp|ssb|assam rifles|police|constable|sub.?inspector|si recruitment|nda|cds|drdo)\b/.test(t)) {
+    const sub = t.includes('crpf') ? 'CRPF' : t.includes('bsf') ? 'BSF' : t.includes('cisf') ? 'CISF' : t.includes('itbp') ? 'ITBP' : t.includes('drdo') ? 'DRDO' : 'CAPF & Police';
+    return { sector: 'government', category: 'CAPF & Police', subCategory: sub };
+  }
+
+  if (/\b(gate 202\d|gate exam|entrance exam|neet|jee|cuet|cat 202\d|ugc net)\b/.test(t)) {
+    return { sector: 'academic', category: 'GATE & Entrance Exams', subCategory: 'Entrance Exam' };
+  }
+  if (/\b(railway|rrb|rrc|indian railways|metro)\b/.test(t)) return { sector: 'government', category: 'Railways & RRB', subCategory: 'Railways' };
+  if (/\b(ibps|sbi|rbi|bank|nabard|lic|insurance)\b/.test(t)) return { sector: 'psu', category: 'Banking & Insurance', subCategory: 'Banking' };
+  if (/\b(apprentice|nats|naps|iti)\b/.test(t)) return { sector: 'government', category: 'Apprenticeships (NATS/NAPS)', subCategory: 'Apprentice' };
+  if (/\b(internship|intern\b)\b/.test(t)) return { sector: 'private', category: 'Internships', subCategory: 'Internship' };
+  if (/\b(jrf|srf|fellowship|research|phd|scientist)\b/.test(t)) return { sector: 'research', category: 'Research, JRF, SRF & PhD', subCategory: 'Research' };
+  if (/\b(professor|faculty|lecturer|teacher|registrar|university|college|school|iit|nit|aiims)\b/.test(t)) return { sector: 'academic', category: 'Teaching & Faculty', subCategory: 'Academic' };
+  if (/\b(medical|doctor|nurse|ayush|hospital|pharmacist|health|mbbs)\b/.test(t)) return { sector: 'government', category: 'Healthcare & Education', subCategory: 'Healthcare' };
+  if (/\b(nhpc|ntpc|bhel|ongc|iocl|gail|sail|bpcl|hpcl|bel|hal|psu|powergrid|coal india)\b/.test(t)) return { sector: 'psu', category: 'PSUs & Public Sector', subCategory: 'PSU' };
+  if (/\b(upsc|ssc|psc|high court|court|collector|district|zilla parishad|municipal|corporation)\b/.test(t)) return { sector: 'government', category: 'UPSC, SSC & State PSC', subCategory: 'Civil / PSC' };
+  return { sector: fallbackSector, category: fallbackSector === 'psu' ? 'PSUs & Public Sector' : 'Central Government', subCategory: '' };
 }
 
 function detectQualifications(text: string): string[] {
@@ -323,7 +397,7 @@ export async function syncAllLiveFeeds(options?: {
   let updated = 0;
   let skippedExpired = 0;
   const errors: string[] = [];
-  const newlyAddedTitles: Array<{ id: string; title: string; org: string; cat: string; url: string; states: string[] }> = [];
+  const newlyAddedTitles: Array<{ id: string; title: string; org: string; cat: string; subCat: string; url: string; states: string[]; noticeType: string }> = [];
 
   try {
     for (const feed of LIVE_REAL_FEEDS) {
@@ -350,23 +424,32 @@ export async function syncAllLiveFeeds(options?: {
           const items = parseRssItems(xml);
 
           for (const item of items) {
-            // Skip aggregate "listicle" posts that aren't single recruitments
             if (/^top \d+|^latest \d+/i.test(item.title)) continue;
             const combined = `${item.title} ${item.desc}`;
             const { startDate, endDate } = extractDates(combined);
+            const noticeType = detectNoticeType(combined);
 
-            // Immediately skip jobs whose deadline already passed in IST!
-            if (endDate && endDate < istToday) {
+            // Skip past-deadline items unless it's a cancellation/postponement update
+            if (endDate && endDate < istToday && noticeType === 'new') {
               skippedExpired += 1;
               continue;
             }
 
-            const org = extractOrganisation(item.title, item.desc);
+            const { sector, category, subCategory } = detectSectorAndCategory(combined, feed.sector);
+            const org = extractOrganisation(item.title, item.desc, category);
             const vacanciesText = extractVacancies(combined);
-            const { url: applyUrl, sourceIsOfficial } = extractOfficialUrl(combined, item.link);
-            const { sector, category } = detectSectorAndCategory(combined, feed.sector);
+            const { url: applyUrl, sourceIsOfficial } = extractOfficialUrl(combined, item.link, category);
             const qualifications = detectQualifications(combined);
             const states = detectStates(combined);
+
+            const status =
+              noticeType === 'cancelled'
+                ? 'cancelled'
+                : noticeType === 'postponed'
+                ? 'postponed'
+                : startDate && startDate > istToday
+                ? 'upcoming'
+                : 'published';
 
             const checksum = crypto
               .createHash('sha256')
@@ -387,22 +470,29 @@ export async function syncAllLiveFeeds(options?: {
                 locationText: states.join(', '),
                 workMode: 'onsite',
                 qualifications,
-                skills: [],
+                skills: subCategory ? [subCategory] : [],
                 vacanciesText,
                 applicationStartDate: startDate,
                 applicationEndDate: endDate,
                 summary: item.desc.slice(0, 900),
-                sourceName: sourceIsOfficial ? `${feed.name.split(' ')[0]} · Official Site` : feed.name,
+                sourceName: sourceIsOfficial ? `${feed.name.split(' ')[0]} · Official Portal` : feed.name,
                 sourceUrl: item.link,
                 notificationUrl: item.link,
                 applicationUrl: applyUrl,
                 checksum,
-                status: startDate && startDate > istToday ? 'upcoming' : 'published',
+                status,
                 isVerified: sourceIsOfficial,
                 isTestData: false,
                 lastCheckedAt: ranAt,
               },
               actor
+            );
+
+            // Store additive metadata columns safely
+            db.prepare('UPDATE opportunities SET subCategory = ?, noticeType = ? WHERE id = ?').run(
+              subCategory,
+              noticeType,
+              id
             );
 
             if (res.isNew) {
@@ -412,8 +502,10 @@ export async function syncAllLiveFeeds(options?: {
                 title: item.title,
                 org,
                 cat: category,
+                subCat: subCategory,
                 url: applyUrl,
                 states,
+                noticeType,
               });
             } else if (res.changedFields.length > 0) {
               updated += 1;
@@ -467,7 +559,7 @@ export async function syncAllLiveFeeds(options?: {
 
             if (res.isNew) {
               inserted += 1;
-              newlyAddedTitles.push({ id, title, org: company, cat, url, states: ['All India'] });
+              newlyAddedTitles.push({ id, title, org: company, cat, subCat: '', url, states: ['All India'], noticeType: 'new' });
             } else if (res.changedFields.length > 0) {
               updated += 1;
             }
@@ -524,7 +616,7 @@ export async function syncAllLiveFeeds(options?: {
 
             if (res.isNew) {
               inserted += 1;
-              newlyAddedTitles.push({ id, title, org: company, cat, url, states: ['All India'] });
+              newlyAddedTitles.push({ id, title, org: company, cat, subCat: '', url, states: ['All India'], noticeType: 'new' });
             } else if (res.changedFields.length > 0) {
               updated += 1;
             }
@@ -550,19 +642,30 @@ export async function syncAllLiveFeeds(options?: {
     });
 
     if (inserted > 0 || updated > 0) {
-      broadcastEvent('opportunities_changed', {
-        reason: 'live_feed_sync',
-        inserted,
-        updated,
-      });
+      broadcastEvent('opportunities_changed', { reason: 'live_feed_sync', inserted, updated });
     }
 
-    // Send mobile push notifications for fresh real jobs (cap at 3 per cycle so phones never get spammed)
+    // Priority mobile alerts for Indian Army / Agniveer + general new openings
     if (notifyNew && newlyAddedTitles.length > 0) {
+      const defenceAlerts = newlyAddedTitles.filter((x) =>
+        ['Indian Army & Agniveer', 'Indian Navy', 'Air Force & Agniveervayu', 'Indian Coast Guard'].includes(x.cat)
+      );
+      if (defenceAlerts.length > 0) {
+        const d = defenceAlerts[0];
+        void dispatchMobileAlert({
+          title: `${d.subCat || d.cat}: ${d.title.slice(0, 62)}`,
+          body: `${d.org} · Tap to view eligibility & official portal link.`,
+          category: d.cat,
+          opportunityId: d.id,
+          officialUrl: d.url,
+          states: d.states,
+          topic: 'defence_agniveer',
+        });
+      }
       if (newlyAddedTitles.length <= 3) {
         for (const item of newlyAddedTitles) {
           void dispatchMobileAlert({
-            title: `New Job: ${item.title.slice(0, 72)}`,
+            title: item.noticeType !== 'new' ? `${item.noticeType.toUpperCase()}: ${item.title.slice(0, 64)}` : `New Job: ${item.title.slice(0, 72)}`,
             body: `${item.org} · Tap to view & apply on official site.`,
             category: item.cat,
             opportunityId: item.id,
@@ -583,7 +686,6 @@ export async function syncAllLiveFeeds(options?: {
       }
     }
 
-    // Record run log cleanly
     db.prepare(
       `INSERT INTO collection_runs (id, sourceId, sourceName, sourceUrl, triggerType, status, httpStatus, contentType, bytesFetched, contentHash, durationMs, retryCount, detectedDraftTitle, errorMessage, actorUid, createdAt)
        VALUES (?, 'live-feeds', 'Live Job Feeds Sync', 'multi-feed', 'scheduled', ?, 200, 'application/rss+json', ?, '', 0, 0, ?, ?, ?, ?)`

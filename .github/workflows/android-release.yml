@@ -1,12 +1,12 @@
-name: Build Signed GovCareer Android APK
+name: Build Signed GovCareer Android APK (com.govcareer.app)
 
 on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'Release version name (e.g., 1.0.0)'
+        description: 'Release version name (e.g., 1.1.0)'
         required: true
-        default: '1.0.0'
+        default: '1.1.0'
 
 jobs:
   build-release-apk:
@@ -35,7 +35,7 @@ jobs:
           GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
         run: |
           if [ -z "$GOOGLE_SERVICES_JSON_B64" ]; then
-            echo "ERROR: Add GOOGLE_SERVICES_JSON_B64 secret from Firebase project skillful-braid-cqvh5."
+            echo "ERROR: Add GOOGLE_SERVICES_JSON_B64 secret for com.govcareer.app (project skillful-braid-cqvh5)."
             exit 1
           fi
           echo "$GOOGLE_SERVICES_JSON_B64" | base64 --decode > app/google-services.json
@@ -57,7 +57,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          gradle assembleRelease -PGOVCAREER_API_BASE_URL="${{ secrets.GOVCAREER_API_BASE_URL || 'https://api.govcareer.in' }}"
+          gradle assembleRelease -PGOVCAREER_API_BASE_URL="${{ secrets.GOVCAREER_API_BASE_URL || 'https://govcareer.onrender.com' }}"
           cp app/build/outputs/apk/release/app-release.apk "GovCareer-v${{ github.event.inputs.version_name }}.apk"
 
       - name: Verify APK signature & compute SHA-256

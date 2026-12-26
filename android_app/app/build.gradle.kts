@@ -6,21 +6,29 @@ plugins {
 }
 
 android {
-    namespace = "in.govcareer.app"
+    namespace = "com.govcareer.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "in.govcareer.app"
-        minSdk = 26 // Android 8.0+
+        // Matches the existing installed base.apk package name (com.govcareer.app)!
+        applicationId = "com.govcareer.app"
+        minSdk = 24 // Android 7.0+ (matches base.apk)
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
-        // Configure your production HTTPS API base URL via gradle.properties or CI env
+        // Set your hosted HTTPS backend URL via -PGOVCAREER_API_BASE_URL=https://...
+        val apiBaseUrl = (project.findProperty("GOVCAREER_API_BASE_URL") as String?)
+            ?.trimEnd('/')
+            ?.ifBlank { "https://govcareer.onrender.com" }
+            ?: "https://govcareer.onrender.com"
+        buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+
+        // Exact OAuth Web Client ID from Firebase project skillful-braid-cqvh5
         buildConfigField(
             "String",
-            "API_BASE_URL",
-            "\"${project.findProperty("GOVCAREER_API_BASE_URL") ?: "https://api.govcareer.in"}\""
+            "GOOGLE_WEB_CLIENT_ID",
+            "\"54457537717-knqtgbgqv4e14sc4tmrf9ummcq61hmp3.apps.googleusercontent.com\""
         )
     }
 
@@ -80,18 +88,20 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
-    implementation("androidx.navigation:navigation-compose:2.8.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
+
+    // Native Google Sign-In via Android Credential Manager (modern, replaces legacy SignInClient)
+    implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
 
     // Networking (HTTPS only)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.json:json:20240303")
 
-    // Shared Firebase Auth (Google Sign-In) & Cloud Messaging
+    // Shared Firebase Auth & Cloud Messaging (same project skillful-braid-cqvh5 as website!)
     implementation(platform("com.google.firebase:firebase-bom:33.6.0"))
     implementation("com.google.firebase:firebase-auth-ktx")
     implementation("com.google.firebase:firebase-messaging-ktx")
-    implementation("com.google.firebase:firebase-firestore-ktx")
-    implementation("com.google.android.gms:play-services-auth:21.2.0")
 }

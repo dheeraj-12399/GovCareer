@@ -38,12 +38,16 @@ export const EDUCATION_LEVELS = [
 ] as const;
 
 export const OPPORTUNITY_CATEGORIES = [
+  { id: 'indian-army-agniveer', label: 'Indian Army & Agniveer', group: 'Defence & Forces', sector: 'government' as const },
+  { id: 'indian-navy', label: 'Indian Navy', group: 'Defence & Forces', sector: 'government' as const },
+  { id: 'indian-air-force', label: 'Air Force & Agniveervayu', group: 'Defence & Forces', sector: 'government' as const },
+  { id: 'coast-guard', label: 'Indian Coast Guard', group: 'Defence & Forces', sector: 'government' as const },
+  { id: 'capf-police', label: 'CAPF & Police', group: 'Defence & Forces', sector: 'government' as const },
   { id: 'central-govt', label: 'Central Government', group: 'Government', sector: 'government' as const },
   { id: 'state-govt', label: 'State Government', group: 'Government', sector: 'government' as const },
   { id: 'upsc-ssc-psc', label: 'UPSC, SSC & State PSC', group: 'Government', sector: 'government' as const },
   { id: 'railways', label: 'Railways & RRB', group: 'Government', sector: 'government' as const },
   { id: 'banking-insurance', label: 'Banking & Insurance', group: 'Government', sector: 'government' as const },
-  { id: 'police-defence', label: 'Police & Defence', group: 'Government', sector: 'government' as const },
   { id: 'healthcare-edu', label: 'Healthcare & Education', group: 'Government', sector: 'government' as const },
   { id: 'psu', label: 'PSUs & Public Sector', group: 'Government', sector: 'psu' as const },
   { id: 'it-software', label: 'IT & Software', group: 'Private & Tech', sector: 'private' as const },

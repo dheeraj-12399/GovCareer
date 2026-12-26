@@ -46,7 +46,7 @@ export const StaticPages: React.FC<StaticPageProps> = ({ page, onNavigate }) => 
             <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-2">
               <h2 className="font-display text-lg font-semibold text-slate-950">01. Zero Fabricated Listings</h2>
               <p className="text-sm text-slate-600 leading-relaxed">
-                AI-assisted extraction only prepares draft entries in a moderation queue. Authorised reviewers compare every record against the official source notification before publishing. Sample records used for testing are explicitly marked TEST DATA.
+                Live official feeds and recruitment monitors sync automatically. Every listing links directly to the recruiting authority or verified source notice, and expired vacancies are automatically removed when deadlines pass.
               </p>
             </div>
             <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-2">

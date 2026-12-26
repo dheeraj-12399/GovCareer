@@ -134,8 +134,16 @@ export const Layout: React.FC<LayoutProps> = ({ route, onNavigate, children }) =
             <button
               type="button"
               onClick={() => navigate(user ? 'dashboard' : 'auth')}
-              className="hidden sm:inline-flex items-center justify-center h-10 px-4 xl:px-5 text-[13px] font-semibold bg-slate-950 text-white rounded-lg hover:bg-indigo-900 active:scale-[0.98] transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-indigo-700"
+              className="hidden sm:inline-flex items-center justify-center gap-2 h-10 px-4 xl:px-5 text-[13px] font-semibold bg-slate-950 text-white rounded-lg hover:bg-indigo-900 active:scale-[0.98] transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-indigo-700"
             >
+              {user && user.photoURL && (
+                <img
+                  src={user.photoURL}
+                  alt={user.fullName || 'User'}
+                  referrerPolicy="no-referrer"
+                  className="w-5 h-5 rounded-full object-cover border border-white/30"
+                />
+              )}
               {user ? (unreadCount > 0 ? `Dashboard (${unreadCount})` : 'Dashboard') : 'Sign In'}
             </button>
             <button

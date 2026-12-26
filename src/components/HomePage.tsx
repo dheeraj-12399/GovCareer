@@ -47,9 +47,11 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate, onSelectOpportun
 
   const [keyword, setKeyword] = useState('');
   const [qualification, setQualification] = useState('');
-  const [sectorTab, setSectorTab] = useState<'all' | 'govt' | 'private' | 'closing'>('all');
+  const [sectorTab, setSectorTab] = useState<'all' | 'defence' | 'govt' | 'private' | 'closing'>('all');
   const [syncing, setSyncing] = useState(false);
   const [syncNote, setSyncNote] = useState('');
+
+  const DEFENCE_CATS = ['Indian Army & Agniveer', 'Indian Navy', 'Air Force & Agniveervayu', 'Indian Coast Guard', 'CAPF & Police'];
 
   const liveJobs = useMemo(
     () =>
@@ -59,6 +61,10 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate, onSelectOpportun
     [opportunities]
   );
 
+  const defenceCount = useMemo(
+    () => liveJobs.filter((o) => DEFENCE_CATS.includes(o.category)).length,
+    [liveJobs]
+  );
   const govtCount = useMemo(
     () => liveJobs.filter((o) => ['government', 'psu', 'academic', 'research'].includes(o.sector)).length,
     [liveJobs]
@@ -68,7 +74,9 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate, onSelectOpportun
 
   const displayedJobs = useMemo(() => {
     let list = liveJobs;
-    if (sectorTab === 'govt') {
+    if (sectorTab === 'defence') {
+      list = list.filter((o) => DEFENCE_CATS.includes(o.category));
+    } else if (sectorTab === 'govt') {
       list = list.filter((o) => ['government', 'psu', 'academic', 'research'].includes(o.sector));
     } else if (sectorTab === 'private') {
       list = list.filter((o) => o.sector === 'private');
@@ -182,6 +190,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate, onSelectOpportun
           <div className="flex flex-wrap gap-2">
             {[
               { id: 'all' as const, label: `All Live (${liveJobs.length})` },
+              { id: 'defence' as const, label: `Defence & Agniveer (${defenceCount})` },
               { id: 'govt' as const, label: `Govt & PSU (${govtCount})` },
               { id: 'private' as const, label: `Private & Remote (${privateCount})` },
               { id: 'closing' as const, label: `Closing Soon (${closingCount})` },
@@ -241,10 +250,17 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate, onSelectOpportun
                   className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col justify-between gap-4 hover:border-indigo-300 hover:shadow-md transition-all"
                 >
                   <div className="space-y-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-[11px] font-semibold text-indigo-800 bg-indigo-50 px-2.5 py-0.5 rounded-full">
-                        {opp.category}
-                      </span>
+                    <div className="flex items-start justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[11px] font-semibold text-indigo-800 bg-indigo-50 px-2.5 py-0.5 rounded-full">
+                          {opp.subCategory || opp.category}
+                        </span>
+                        {opp.noticeType && opp.noticeType !== 'new' && (
+                          <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-900">
+                            {opp.noticeType}
+                          </span>
+                        )}
+                      </div>
                       {badge ? (
                         <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${badge.tone}`}>
                           {badge.text}

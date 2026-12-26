@@ -374,7 +374,58 @@ function initSchema(db: DatabaseSync): void {
       value TEXT NOT NULL,
       updatedAt TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS device_tokens (
+      tokenHash TEXT PRIMARY KEY,
+      userId TEXT DEFAULT '',
+      token TEXT NOT NULL,
+      platform TEXT NOT NULL DEFAULT 'android',
+      deviceModel TEXT DEFAULT '',
+      appVersion TEXT DEFAULT '',
+      categories TEXT DEFAULT '[]',
+      states TEXT DEFAULT '[]',
+      active INTEGER DEFAULT 1,
+      createdAt TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_device_tokens_user ON device_tokens(userId);
+    CREATE INDEX IF NOT EXISTS idx_device_tokens_active ON device_tokens(active);
+
+    CREATE TABLE IF NOT EXISTS notification_campaigns (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      category TEXT NOT NULL,
+      opportunityId TEXT DEFAULT '',
+      targetTopic TEXT DEFAULT '',
+      inAppCreated INTEGER DEFAULT 0,
+      fcmSent INTEGER DEFAULT 0,
+      fcmFailed INTEGER DEFAULT 0,
+      webPushSent INTEGER DEFAULT 0,
+      webPushFailed INTEGER DEFAULT 0,
+      telegramSent INTEGER DEFAULT 0,
+      createdBy TEXT NOT NULL,
+      createdAt TEXT NOT NULL
+    );
   `);
+
+  // Safe additive column migrations (preserves all existing user & job data!)
+  const safeAddColumn = (table: string, colDef: string) => {
+    try {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${colDef};`);
+    } catch {
+      // Column already exists
+    }
+  };
+  safeAddColumn('users', "photoURL TEXT DEFAULT ''");
+  safeAddColumn('users', "authProvider TEXT DEFAULT 'password'");
+  safeAddColumn('users', "firebaseUid TEXT DEFAULT ''");
+  safeAddColumn('users', "notificationStates TEXT DEFAULT '[]'");
+  safeAddColumn('users', 'deadlineRemindersEnabled INTEGER DEFAULT 1');
+  safeAddColumn('users', 'agniveerAlertsEnabled INTEGER DEFAULT 1');
+  safeAddColumn('opportunities', "subCategory TEXT DEFAULT ''");
+  safeAddColumn('opportunities', "noticeType TEXT DEFAULT 'new'");
 }
 
 function seedDefaults(db: DatabaseSync): void {
@@ -504,6 +555,9 @@ export function rowToUser(row: Record<string, unknown> | undefined): Record<stri
     uid: row.uid,
     email: row.email,
     fullName: row.fullName,
+    photoURL: row.photoURL || '',
+    authProvider: row.authProvider || 'password',
+    firebaseUid: row.firebaseUid || '',
     dob: row.dob || '',
     state: row.state || '',
     domicile: row.domicile || '',
@@ -518,6 +572,9 @@ export function rowToUser(row: Record<string, unknown> | undefined): Record<stri
     preferredLocations: safeJsonParse(row.preferredLocations, []),
     workModePreference: row.workModePreference || 'any',
     notificationCategories: safeJsonParse(row.notificationCategories, []),
+    notificationStates: safeJsonParse(row.notificationStates, []),
+    deadlineRemindersEnabled: row.deadlineRemindersEnabled !== 0,
+    agniveerAlertsEnabled: row.agniveerAlertsEnabled !== 0,
     pushEnabled: Boolean(row.pushEnabled),
     status: row.status || 'active',
     createdAt: row.createdAt,
@@ -549,6 +606,8 @@ export function rowToOpportunity(row: Record<string, unknown> | undefined): Reco
     department: row.department || '',
     sector: row.sector,
     category: row.category,
+    subCategory: row.subCategory || '',
+    noticeType: row.noticeType || 'new',
     states: safeJsonParse(row.states, ['All India']),
     locationText: row.locationText || '',
     workMode: row.workMode || 'varies',

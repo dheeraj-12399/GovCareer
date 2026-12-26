@@ -30,12 +30,16 @@ import {
 } from './server/db.ts';
 import { addSseClient, broadcastEvent, getActiveSseCount } from './server/events.ts';
 import {
+  deactivateDeviceToken,
   dispatchMobileAlert,
   getOrInitVapidConfig,
   getPushPublicStatus,
   removePushSubscription,
+  saveDeviceToken,
   savePushSubscription,
+  verifyFirebaseIdToken,
 } from './server/pushService.ts';
+import firebaseConfig from './firebase-applet-config.json';
 import {
   getSchedulerStatus,
   isGeminiConfigured,
@@ -125,21 +129,132 @@ function resolveUserFromToken(token: string): SessionUser | null {
   };
 }
 
+const BOOTSTRAP_SUPER_ADMIN_EMAIL = (process.env.SUPER_ADMIN_EMAIL || 'dheerajchukka886@gmail.com').toLowerCase();
+
+function upsertFirebaseUser(decoded: {
+  uid: string;
+  email?: string;
+  name?: string;
+  picture?: string;
+  email_verified?: boolean;
+  firebase?: { sign_in_provider?: string };
+}): SessionUser | null {
+  const email = (decoded.email ?? '').trim().toLowerCase();
+  if (!email) return null;
+  const db = getDb();
+  const now = new Date().toISOString();
+
+  // Never create duplicate accounts: match by firebaseUid OR email
+  let existing = db
+    .prepare('SELECT * FROM users WHERE firebaseUid = ? OR email = ?')
+    .get(decoded.uid, email) as Record<string, unknown> | undefined;
+
+  const fullName = (decoded.name || email.split('@')[0] || 'GovCareer User').slice(0, 120);
+  const photoURL = (decoded.picture ?? '').slice(0, 500);
+  const provider = decoded.firebase?.sign_in_provider === 'google.com' ? 'google' : 'password';
+
+  let uid: string;
+  if (existing) {
+    uid = String(existing.uid);
+    if (existing.status === 'suspended') return null;
+    db.prepare(
+      `UPDATE users SET
+        firebaseUid = ?,
+        fullName = CASE WHEN fullName = '' OR fullName = email THEN ? ELSE fullName END,
+        photoURL = CASE WHEN ? != '' THEN ? ELSE photoURL END,
+        authProvider = ?,
+        updatedAt = ?
+       WHERE uid = ?`
+    ).run(decoded.uid, fullName, photoURL, photoURL, provider, now, uid);
+  } else {
+    uid = decoded.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+    db.prepare(
+      `INSERT INTO users (
+        uid, email, passwordHash, fullName, photoURL, authProvider, firebaseUid,
+        nationality, qualifications, skills, certifications, examScores,
+        preferredCategories, preferredLocations, notificationCategories,
+        notificationStates, deadlineRemindersEnabled, agniveerAlertsEnabled,
+        pushEnabled, status, createdAt, updatedAt
+      ) VALUES (?, ?, '', ?, ?, ?, ?, 'Indian', '[]', '[]', '[]', '[]', '[]', '[]', '[]', '[]', 1, 1, 0, 'active', ?, ?)`
+    ).run(uid, email, fullName, photoURL, provider, decoded.uid, now, now);
+
+    createNotificationRecord({
+      userId: uid,
+      title: 'Welcome to GovCareer!',
+      message: 'Your Google account is synced across web and Android. Enable notifications for Army/Agniveer, UPSC, SSC, Railway, and Tech alerts.',
+      category: 'System',
+    });
+  }
+
+  const staffRow = db
+    .prepare('SELECT role, active FROM staff_roles WHERE uid = ?')
+    .get(uid) as { role: string; active: number } | undefined;
+
+  const isBootstrapOwner =
+    decoded.email_verified === true &&
+    (email === BOOTSTRAP_SUPER_ADMIN_EMAIL || email === DEFAULT_ADMIN_EMAIL);
+
+  const role: SessionUser['role'] = isBootstrapOwner
+    ? 'SUPER_ADMIN'
+    : staffRow && staffRow.active
+    ? (staffRow.role as SessionUser['role'])
+    : 'USER';
+
+  return { uid, email, fullName, role, status: 'active' };
+}
+
+async function resolveUserFromTokenAsync(token: string): Promise<SessionUser | null> {
+  if (!token) return null;
+  // 1. Check local session token first (fast path)
+  const localUser = resolveUserFromToken(token);
+  if (localUser) return localUser;
+
+  // 2. Verify Firebase ID Token (JWTs always contain 2 dots) — shared across Website & Android!
+  if (token.split('.').length === 3) {
+    try {
+      const decoded = await verifyFirebaseIdToken(token);
+      return upsertFirebaseUser(decoded);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 function attachUser(req: AuthedRequest, _res: Response, next: NextFunction) {
   const token = extractBearerToken(req);
-  if (token) req.authUser = resolveUserFromToken(token) ?? undefined;
-  next();
+  if (!token) {
+    next();
+    return;
+  }
+  resolveUserFromTokenAsync(token)
+    .then((u) => {
+      req.authUser = u ?? undefined;
+      next();
+    })
+    .catch(() => next());
 }
 
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+  if (req.authUser) {
+    next();
+    return;
+  }
   const token = extractBearerToken(req);
-  const user = resolveUserFromToken(token);
-  if (!user) {
+  if (!token) {
     res.status(401).json({ error: 'Authentication required. Please sign in.' });
     return;
   }
-  req.authUser = user;
-  next();
+  resolveUserFromTokenAsync(token)
+    .then((user) => {
+      if (!user) {
+        res.status(401).json({ error: 'Invalid or expired authentication session. Please sign in again.' });
+        return;
+      }
+      req.authUser = user;
+      next();
+    })
+    .catch(() => res.status(401).json({ error: 'Authentication verification failed.' }));
 }
 
 function requireStaff(req: AuthedRequest, res: Response, next: NextFunction) {
@@ -430,14 +545,16 @@ app.put('/api/auth/profile', requireAuth, (req: AuthedRequest, res) => {
   const now = new Date().toISOString();
   db.prepare(
     `UPDATE users SET
-      fullName = ?, dob = ?, state = ?, domicile = ?, reservationCategory = ?,
+      fullName = ?, photoURL = ?, dob = ?, state = ?, domicile = ?, reservationCategory = ?,
       nationality = ?, qualifications = ?, skills = ?, certifications = ?,
       experienceYears = ?, examScores = ?, preferredCategories = ?,
       preferredLocations = ?, workModePreference = ?, notificationCategories = ?,
+      notificationStates = ?, deadlineRemindersEnabled = ?, agniveerAlertsEnabled = ?,
       pushEnabled = ?, updatedAt = ?
      WHERE uid = ?`
   ).run(
     String(body.fullName ?? current.fullName).slice(0, 120),
+    String(body.photoURL ?? current.photoURL ?? '').slice(0, 500),
     String(body.dob ?? current.dob ?? '').slice(0, 32),
     String(body.state ?? current.state ?? '').slice(0, 80),
     String(body.domicile ?? current.domicile ?? '').slice(0, 80),
@@ -452,14 +569,59 @@ app.put('/api/auth/profile', requireAuth, (req: AuthedRequest, res) => {
     JSON.stringify(body.preferredLocations !== undefined ? body.preferredLocations : JSON.parse(String(current.preferredLocations || '[]'))),
     String(body.workModePreference ?? current.workModePreference ?? 'any').slice(0, 20),
     JSON.stringify(body.notificationCategories !== undefined ? body.notificationCategories : JSON.parse(String(current.notificationCategories || '[]'))),
+    JSON.stringify(body.notificationStates !== undefined ? body.notificationStates : JSON.parse(String(current.notificationStates || '[]'))),
+    (body.deadlineRemindersEnabled !== undefined ? Boolean(body.deadlineRemindersEnabled) : current.deadlineRemindersEnabled !== 0) ? 1 : 0,
+    (body.agniveerAlertsEnabled !== undefined ? Boolean(body.agniveerAlertsEnabled) : current.agniveerAlertsEnabled !== 0) ? 1 : 0,
     (body.pushEnabled !== undefined ? Boolean(body.pushEnabled) : Boolean(current.pushEnabled)) ? 1 : 0,
     now,
     uid
   );
+  // Sync notification preferences onto user's registered device tokens & push subscriptions
+  if (Array.isArray(body.notificationCategories)) {
+    const catsJson = JSON.stringify(body.notificationCategories.slice(0, 25));
+    db.prepare('UPDATE device_tokens SET categories = ?, updatedAt = ? WHERE userId = ?').run(catsJson, now, uid);
+    db.prepare('UPDATE push_subscriptions SET categories = ?, updatedAt = ? WHERE userId = ?').run(catsJson, now, uid);
+  }
   const updated = rowToUser(
     db.prepare('SELECT * FROM users WHERE uid = ?').get(uid) as Record<string, unknown>
   );
   res.json({ profile: updated });
+});
+
+// Explicit Account Deletion (removes all personal data across website & Android)
+app.delete('/api/auth/account', requireAuth, (req: AuthedRequest, res) => {
+  const uid = req.authUser!.uid;
+  const db = getDb();
+  db.prepare('DELETE FROM saved_opportunities WHERE userId = ?').run(uid);
+  db.prepare('DELETE FROM applications WHERE userId = ?').run(uid);
+  db.prepare('DELETE FROM notifications WHERE userId = ?').run(uid);
+  db.prepare('DELETE FROM device_tokens WHERE userId = ?').run(uid);
+  db.prepare('DELETE FROM push_subscriptions WHERE userId = ?').run(uid);
+  db.prepare('DELETE FROM sessions WHERE userId = ?').run(uid);
+  db.prepare('DELETE FROM users WHERE uid = ?').run(uid);
+  writeAuditLog({
+    actorUid: uid,
+    actorEmail: req.authUser!.email,
+    actorRole: req.authUser!.role,
+    action: 'ACCOUNT_DELETED',
+    targetType: 'user',
+    targetId: uid,
+    summary: `User deleted their own GovCareer account and all personal records.`,
+  });
+  res.json({ ok: true, message: 'Your GovCareer account and personal data have been deleted.' });
+});
+
+// Public Firebase Auth client config endpoint (zero secrets!)
+app.get('/api/auth/config', (_req, res) => {
+  res.json({
+    projectId: firebaseConfig.projectId,
+    authDomain: firebaseConfig.authDomain,
+    oAuthClientId: firebaseConfig.oAuthClientId,
+    androidPackageName: 'com.govcareer.app',
+    androidAppId: '1:54457537717:android:3865eefd234ac4ad979afc',
+    googleSignInEnabled: true,
+    firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
+  });
 });
 
 // ── Public Opportunities (Automatically Excludes Expired/Finished Jobs!) ─────
@@ -473,6 +635,8 @@ app.get('/api/opportunities', (req, res) => {
   const category = typeof req.query.cat === 'string' ? req.query.cat.trim().toLowerCase() : '';
   const qual = typeof req.query.qual === 'string' ? req.query.qual.trim().toLowerCase() : '';
   const state = typeof req.query.state === 'string' ? req.query.state.trim().toLowerCase() : '';
+  const defenceOnly = req.query.defence === 'true';
+  const subCat = typeof req.query.subCategory === 'string' ? req.query.subCategory.trim().toLowerCase() : '';
 
   const rows = (
     includeArchived
@@ -497,6 +661,15 @@ app.get('/api/opportunities', (req, res) => {
     .filter((o) => {
       if (sector && o.sector !== sector) return false;
       if (category && String(o.category).toLowerCase() !== category) return false;
+      if (subCat && !String(o.subCategory ?? '').toLowerCase().includes(subCat)) return false;
+      if (
+        defenceOnly &&
+        !['indian army & agniveer', 'indian navy', 'air force & agniveervayu', 'indian coast guard', 'capf & police'].includes(
+          String(o.category).toLowerCase()
+        )
+      ) {
+        return false;
+      }
       if (qual && !(Array.isArray(o.qualifications) && o.qualifications.some((i) => String(i).toLowerCase().includes(qual)))) {
         return false;
       }
@@ -1213,14 +1386,114 @@ app.post('/api/push/send', requireAdmin, async (req: AuthedRequest, res) => {
   res.json(result);
 });
 
+app.post('/api/fcm/register-token', requireAuth, (req: AuthedRequest, res) => {
+  const token = String(req.body?.token ?? '').trim();
+  if (token.length < 30) {
+    res.status(400).json({ error: 'Valid FCM registration token is required.' });
+    return;
+  }
+  const platform = req.body?.platform === 'web' ? 'web' : 'android';
+  const categories = Array.isArray(req.body?.categories) ? req.body.categories.map(String) : [];
+  const states = Array.isArray(req.body?.states) ? req.body.states.map(String) : [];
+  const result = saveDeviceToken({
+    userId: req.authUser!.uid,
+    token,
+    platform,
+    deviceModel: String(req.body?.deviceModel ?? ''),
+    appVersion: String(req.body?.appVersion ?? ''),
+    categories,
+    states,
+  });
+  res.json({ registered: true, persisted: true, ...result, message: 'Device token registered for FCM notifications.' });
+});
+
+app.post('/api/fcm/unregister-token', (req, res) => {
+  const token = String(req.body?.token ?? '').trim();
+  if (token) deactivateDeviceToken(token);
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/campaigns', requireStaff, (_req, res) => {
+  const rows = getDb()
+    .prepare('SELECT * FROM notification_campaigns ORDER BY createdAt DESC LIMIT 60')
+    .all();
+  res.json({ items: rows });
+});
+
 app.post('/api/fcm/send', requireAdmin, async (req: AuthedRequest, res) => {
   const result = await dispatchMobileAlert({
     title: String(req.body?.title ?? 'GovCareer Alert'),
     body: String(req.body?.body ?? 'A verified opportunity was updated.'),
     category: String(req.body?.category ?? 'Broadcast'),
     opportunityId: String(req.body?.opportunityId ?? '') || undefined,
+    officialUrl: String(req.body?.officialUrl ?? '') || undefined,
+    topic: String(req.body?.topic ?? '') || undefined,
+    createdBy: req.authUser!.email,
+    recordCampaign: true,
   });
-  res.json({ delivered: result.pushSent > 0 || result.inAppCreated, sentCount: result.pushSent, failedCount: result.pushFailed, ...result });
+  res.json({
+    delivered: result.fcmSent > 0 || result.pushSent > 0 || result.inAppCreated,
+    sentCount: result.fcmSent + result.pushSent,
+    failedCount: result.fcmFailed + result.pushFailed,
+    ...result,
+  });
+});
+
+// Duplicate Detection & Merge API for Admin Dashboard
+app.get('/api/admin/duplicates', requireStaff, (_req, res) => {
+  const rows = getDb()
+    .prepare(
+      `SELECT id, title, organisation, category, applicationEndDate, applicationUrl, status, checksum, createdAt
+       FROM opportunities ORDER BY createdAt DESC LIMIT 500`
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const buckets = new Map<string, Array<Record<string, unknown>>>();
+  for (const r of rows) {
+    const normTitle = String(r.title ?? '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim()
+      .split(' ')
+      .slice(0, 6)
+      .join(' ');
+    const normOrg = String(r.organisation ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const key = `${normOrg}::${normTitle}`;
+    if (normTitle.length < 8) continue;
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key)!.push(r);
+  }
+
+  const groups = Array.from(buckets.entries())
+    .filter(([, list]) => list.length > 1)
+    .map(([key, items]) => ({ key, count: items.length, items }));
+
+  res.json({ groups, totalDuplicateGroups: groups.length });
+});
+
+app.post('/api/admin/duplicates/remove', requireAdmin, (req: AuthedRequest, res) => {
+  const removeIds = Array.isArray(req.body?.removeIds) ? req.body.removeIds.map(String) : [];
+  if (!removeIds.length) {
+    res.status(400).json({ error: 'No duplicate IDs provided.' });
+    return;
+  }
+  const db = getDb();
+  let deleted = 0;
+  for (const id of removeIds) {
+    const r = db.prepare('DELETE FROM opportunities WHERE id = ?').run(id);
+    deleted += Number(r.changes);
+  }
+  writeAuditLog({
+    actorUid: req.authUser!.uid,
+    actorEmail: req.authUser!.email,
+    actorRole: req.authUser!.role,
+    action: 'DUPLICATES_REMOVED',
+    targetType: 'opportunity',
+    targetId: removeIds.join(',').slice(0, 120),
+    summary: `Removed ${deleted} duplicate job record(s).`,
+  });
+  broadcastEvent('opportunities_changed', { reason: 'duplicates_removed', deleted });
+  res.json({ deleted });
 });
 
 // ── Notifications ────────────────────────────────────────────────────────────
@@ -1541,7 +1814,7 @@ app.post('/api/admin/purge-test-data', requireAdmin, (_req, res) => {
   res.json({ deleted: r.changes });
 });
 
-// ── Android App Release Management (SQLite-backed) ───────────────────────────
+// ── Android App Release Management (SQLite-backed, aligned to com.govcareer.app) ──
 app.get('/api/app/releases/approved', (_req, res) => {
   const rows = getDb()
     .prepare(`SELECT * FROM app_releases WHERE status = 'approved' ORDER BY isCurrent DESC, versionCode DESC LIMIT 30`)
@@ -1549,22 +1822,103 @@ app.get('/api/app/releases/approved', (_req, res) => {
   res.json({ items: rows.map((r) => rowToRelease(r)!) });
 });
 
-app.get('/api/app/releases/latest', (_req, res) => {
+app.get('/api/app/releases/history', (_req, res) => {
+  const rows = getDb()
+    .prepare(`SELECT * FROM app_releases WHERE status = 'approved' ORDER BY versionCode DESC LIMIT 30`)
+    .all() as Array<Record<string, unknown>>;
+  res.json({
+    packageName: 'com.govcareer.app',
+    count: rows.length,
+    items: rows.map((r) => rowToRelease(r)!),
+  });
+});
+
+app.get('/api/app/releases/latest', (req, res) => {
+  const clientCode = Number(req.query.versionCode ?? req.query.client_version_code ?? 0) || 0;
   const row = getDb()
     .prepare(`SELECT * FROM app_releases WHERE status = 'approved' ORDER BY isCurrent DESC, versionCode DESC LIMIT 1`)
     .get() as Record<string, unknown> | undefined;
   if (!row) {
     res.json({
       available: false,
-      packageName: 'in.govcareer.app',
+      packageName: 'com.govcareer.app',
+      clientVersionCode: clientCode,
       updateAvailable: false,
-      message: 'Install GovCareer directly as a Progressive Web App (PWA) with live push alerts, or publish a signed Android APK in Admin Console.',
+      updateRequired: false,
+      message: 'No signed APK release is published yet. Upload a signed release APK in Admin → APK Releases, or install the GovCareer PWA right away.',
       checkedAt: new Date().toISOString(),
     });
     return;
   }
   const rel = rowToRelease(row)!;
-  res.json({ available: true, ...rel, downloadUrl: rel.objectStorageUrl, checkedAt: new Date().toISOString() });
+  const updateAvailable = Number(rel.versionCode) > clientCode;
+  res.json({
+    available: true,
+    ...rel,
+    downloadUrl: rel.objectStorageUrl,
+    apiDownloadUrl: `/api/app/releases/download?releaseId=${encodeURIComponent(String(rel.id))}`,
+    clientVersionCode: clientCode,
+    updateAvailable,
+    updateRequired: updateAvailable && rel.updateType === 'critical',
+    checkedAt: new Date().toISOString(),
+  });
+});
+
+// Safe APK download gateway — verifies PK ZIP header & never serves HTML as APK!
+app.get('/api/app/releases/download', async (req, res) => {
+  const releaseId = typeof req.query.releaseId === 'string' ? req.query.releaseId.trim() : '';
+  const db = getDb();
+  const row = (
+    releaseId
+      ? db.prepare(`SELECT * FROM app_releases WHERE id = ? AND status = 'approved'`).get(releaseId)
+      : db.prepare(`SELECT * FROM app_releases WHERE status = 'approved' ORDER BY isCurrent DESC, versionCode DESC LIMIT 1`).get()
+  ) as Record<string, unknown> | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'No approved signed APK release found yet.' });
+    return;
+  }
+  const urlStr = String(row.objectStorageUrl ?? '').trim();
+  const safeUrl = await isSafeExternalUrl(urlStr);
+  if (!safeUrl || safeUrl.protocol !== 'https:') {
+    res.status(400).json({ error: 'APK storage URL must be a valid production HTTPS link.' });
+    return;
+  }
+  try {
+    const upstream = await fetch(safeUrl.toString(), {
+      headers: { 'User-Agent': 'GovCareer-APK-Gateway/2.0' },
+    });
+    const ct = (upstream.headers.get('content-type') ?? '').toLowerCase();
+    if (!upstream.ok || !upstream.body || ct.includes('text/html')) {
+      res.status(502).json({ error: 'Upstream storage did not return a valid Android APK file.' });
+      return;
+    }
+    const reader = upstream.body.getReader();
+    const first = await reader.read();
+    if (first.done || !first.value || first.value[0] !== 0x50 || first.value[1] !== 0x4b) {
+      await reader.cancel();
+      res.status(502).json({ error: 'Downloaded file failed APK signature check (not a valid ZIP/APK archive).' });
+      return;
+    }
+    db.prepare('UPDATE app_releases SET downloadCount = downloadCount + 1 WHERE id = ?').run(String(row.id));
+    const safeName = `GovCareer-v${String(row.versionName).replace(/[^a-zA-Z0-9._-]/g, '')}.apk`;
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-APK-SHA256', String(row.sha256Checksum ?? ''));
+    res.write(Buffer.from(first.value));
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!res.write(Buffer.from(value))) {
+        await new Promise<void>((resolve) => res.once('drain', resolve));
+      }
+    }
+    res.end();
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'APK download proxy error.' });
+    }
+  }
 });
 
 app.get('/api/app/releases/all', requireAdmin, (_req, res) => {
@@ -1599,8 +1953,8 @@ app.post('/api/app/releases', requireAdmin, (req: AuthedRequest, res) => {
     String(b.versionName ?? '1.0.0'),
     Number(b.versionCode ?? 1),
     String(b.releaseDate ?? getIstDateString()),
-    String(b.minAndroidVersion ?? 'Android 8.0'),
-    String(b.packageName ?? 'in.govcareer.app'),
+    String(b.minAndroidVersion ?? 'Android 7.0 (API 24)'),
+    String(b.packageName ?? 'com.govcareer.app'),
     String(b.signingCertSha256 ?? ''),
     Number(b.fileSizeBytes ?? 0),
     String(b.sha256Checksum ?? ''),

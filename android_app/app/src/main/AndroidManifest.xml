@@ -2,8 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Needed only when the user manually confirms installing a verified GovCareer update APK -->
+    <!-- Needed only when the user manually confirms installing a verified GovCareer APK update -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
@@ -15,8 +16,13 @@
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
 
+        <!-- Default FCM notification channel matching base.apk -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="gov_jobs_verified" />
+
         <activity
-            android:name=".MainActivity"
+            android:name="com.govcareer.app.MainActivity"
             android:exported="true"
             android:launchMode="singleTop">
             <intent-filter>
@@ -24,7 +30,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Deep links to individual opportunity pages -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -45,14 +50,13 @@
         </activity>
 
         <service
-            android:name=".fcm.GovCareerMessagingService"
+            android:name="com.govcareer.app.fcm.GovCareerMessagingService"
             android:exported="false">
             <intent-filter>
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>
 
-        <!-- FileProvider for verified manual APK update installation confirmation -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

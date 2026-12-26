@@ -49,13 +49,33 @@ interface UserPageProps {
 
 // ── Authentication Page (Self-Hosted Sign In / Create Account) ────────────────
 export const AuthPage: React.FC<{ onNavigate: (route: AppRoute) => void }> = ({ onNavigate }) => {
-  const { signIn, register, user } = useAuth();
+  const { signInWithGoogleAccount, signIn, register, user } = useAuth();
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const handleGoogleSignIn = async () => {
+    setError('');
+    setBusy(true);
+    try {
+      await signInWithGoogleAccount();
+      onNavigate('dashboard');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
+      if (msg.includes('popup-closed-by-user')) {
+        setError('Sign-in was cancelled. Tap Continue with Google when ready.');
+      } else if (msg.includes('unauthorized-domain')) {
+        setError('This domain is not yet authorized in Firebase Console → Authentication → Settings → Authorized domains.');
+      } else {
+        setError(msg);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -165,6 +185,28 @@ export const AuthPage: React.FC<{ onNavigate: (route: AppRoute) => void }> = ({ 
             </div>
           )}
 
+          {/* Primary Google Sign-In (Shared across Website & Android com.govcareer.app) */}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleGoogleSignIn()}
+            className="w-full min-h-[48px] py-3 px-5 flex items-center justify-center gap-3 text-sm font-semibold bg-white text-slate-900 border border-slate-300 rounded-xl hover:bg-slate-50 hover:border-slate-400 shadow-sm transition-all disabled:opacity-60 cursor-pointer"
+          >
+            <svg className="w-5 h-5" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="#4285F4" d="M23.52 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.46a5.52 5.52 0 0 1-2.4 3.62v3h3.88c2.27-2.09 3.58-5.17 3.58-8.83Z"/>
+              <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.93-2.9l-3.88-3c-1.07.72-2.45 1.15-4.05 1.15-3.12 0-5.77-2.11-6.72-4.95H1.27v3.1A12 12 0 0 0 12 24Z"/>
+              <path fill="#FBBC05" d="M5.28 14.3a7.2 7.2 0 0 1 0-4.6V6.6H1.27a12 12 0 0 0 0 10.8l4.01-3.1Z"/>
+              <path fill="#EA4335" d="M12 4.75c1.76 0 3.34.61 4.58 1.8l3.43-3.43C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.27 6.6l4.01 3.1C6.23 6.86 8.88 4.75 12 4.75Z"/>
+            </svg>
+            <span>{busy ? 'Connecting to Google…' : 'Continue with Google'}</span>
+          </button>
+
+          <div className="relative flex items-center py-1">
+            <div className="flex-grow border-t border-slate-200" />
+            <span className="shrink mx-3 text-[11px] font-medium text-slate-400 uppercase">or use email</span>
+            <div className="flex-grow border-t border-slate-200" />
+          </div>
+
           <form onSubmit={handleSubmit} className="space-y-4">
             {mode === 'register' && (
               <div>
@@ -235,7 +277,10 @@ export const DashboardPage: React.FC<UserPageProps> = ({ onNavigate, onSelectOpp
     notifications,
     unreadCount,
     signOutUser,
+    deleteAccount,
   } = useAuth();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   if (!user) {
     return (
@@ -264,13 +309,27 @@ export const DashboardPage: React.FC<UserPageProps> = ({ onNavigate, onSelectOpp
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-6">
-        <div className="space-y-1">
-          <p className="text-xs text-slate-500">
-            Signed in as {user.email} · Role: <strong className="text-slate-800">{role.replace('_', ' ')}</strong>
-          </p>
-          <h1 className="font-display text-3xl font-bold tracking-tight text-slate-950">
-            Welcome, {profile?.fullName || user.displayName || 'Candidate'}
-          </h1>
+        <div className="flex items-center gap-4">
+          {user.photoURL ? (
+            <img
+              src={user.photoURL}
+              alt={user.fullName || 'Profile photo'}
+              referrerPolicy="no-referrer"
+              className="w-14 h-14 rounded-2xl object-cover border border-slate-200 shrink-0"
+            />
+          ) : (
+            <div className="w-14 h-14 rounded-2xl bg-indigo-950 text-white font-display font-bold text-xl flex items-center justify-center shrink-0">
+              {(profile?.fullName || user.email || 'G')[0].toUpperCase()}
+            </div>
+          )}
+          <div className="space-y-1">
+            <p className="text-xs text-slate-500">
+              Signed in as {user.email} · {user.provider === 'google' ? 'Google Account' : 'Email Account'} · Role: <strong className="text-slate-800">{role.replace('_', ' ')}</strong>
+            </p>
+            <h1 className="font-display text-3xl font-bold tracking-tight text-slate-950">
+              Welcome, {profile?.fullName || user.displayName || 'Candidate'}
+            </h1>
+          </div>
         </div>
         <div className="flex flex-wrap gap-2.5">
           {isStaff && (
@@ -299,8 +358,52 @@ export const DashboardPage: React.FC<UserPageProps> = ({ onNavigate, onSelectOpp
             <LogOut className="w-4 h-4" />
             Sign out
           </button>
+          <button
+            type="button"
+            onClick={() => setConfirmDelete(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-rose-700 border border-rose-200 rounded-lg hover:bg-rose-50 cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" />
+            Delete Account
+          </button>
         </div>
       </div>
+
+      {confirmDelete && (
+        <div className="p-5 bg-rose-50 border border-rose-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="text-sm font-bold text-rose-950">Permanently delete your GovCareer account?</div>
+            <p className="text-xs text-rose-800">
+              Deletes your profile, saved jobs, application tracker, notifications, and registered device tokens across Web and Android.
+            </p>
+          </div>
+          <div className="flex gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(false)}
+              className="px-3.5 py-2 text-xs font-semibold bg-white border border-slate-300 rounded-lg cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={deleteBusy}
+              onClick={async () => {
+                setDeleteBusy(true);
+                try {
+                  await deleteAccount();
+                  onNavigate('home');
+                } finally {
+                  setDeleteBusy(false);
+                }
+              }}
+              className="px-3.5 py-2 text-xs font-semibold bg-rose-700 text-white rounded-lg hover:bg-rose-800 cursor-pointer disabled:opacity-60"
+            >
+              {deleteBusy ? 'Deleting…' : 'Confirm Delete'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Real Database Counts */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

@@ -1,5 +1,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { authFetch, getSessionToken, setSessionToken } from '../lib/firebase.ts';
+import { onAuthStateChanged } from 'firebase/auth';
+import {
+  auth,
+  authFetch,
+  deleteFirebaseAccount,
+  firebaseSignOut,
+  getActiveAuthToken,
+  getSessionToken,
+  setSessionToken,
+  signInWithGoogle,
+} from '../lib/firebase.ts';
 import {
   listApplications,
   listExamCalendar,
@@ -32,8 +42,10 @@ export interface AuthUser {
   email: string;
   fullName: string;
   displayName?: string;
+  photoURL?: string;
   role: UserRole;
   emailVerified?: boolean;
+  provider?: 'google' | 'password';
 }
 
 interface AuthContextValue {
@@ -57,9 +69,11 @@ interface AuthContextValue {
   lastLiveSyncAt: string;
   liveToast: string;
   dismissToast: () => void;
+  signInWithGoogleAccount: () => Promise<void>;
   signIn: (email?: string, password?: string) => Promise<void>;
   register: (email: string, password: string, fullName: string) => Promise<void>;
   signOutUser: () => Promise<void>;
+  deleteAccount: () => Promise<void>;
   refreshPublicData: () => Promise<void>;
   refreshUserData: () => Promise<void>;
   updateProfile: (patch: Partial<UserProfile>) => Promise<void>;
@@ -84,10 +98,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [lastLiveSyncAt, setLastLiveSyncAt] = useState('');
   const [liveToast, setLiveToast] = useState('');
 
-  const role: UserRole = staffRole?.active
-    ? staffRole.role
-    : user?.role ?? 'USER';
-
+  const role: UserRole = staffRole?.active ? staffRole.role : user?.role ?? 'USER';
   const isSuperAdmin = role === 'SUPER_ADMIN';
   const isAdmin = role === 'SUPER_ADMIN' || role === 'ADMIN';
   const isStaff = isAdmin || role === 'MODERATOR';
@@ -117,7 +128,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const refreshUserData = useCallback(async () => {
-    if (!getSessionToken()) {
+    const token = await getActiveAuthToken();
+    if (!token) {
       setUser(null);
       setProfile(null);
       setStaffRole(null);
@@ -129,10 +141,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const resp = await authFetch('/api/auth/me');
       if (!resp.ok) {
-        setSessionToken('');
-        setUser(null);
-        setProfile(null);
-        setStaffRole(null);
+        if (!auth.currentUser) {
+          setSessionToken('');
+          setUser(null);
+          setProfile(null);
+          setStaffRole(null);
+        }
         return;
       }
       const data = (await resp.json()) as {
@@ -140,7 +154,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         profile: UserProfile;
         staffRole: StaffRole | null;
       };
-      setUser({ ...data.user, displayName: data.user.fullName, emailVerified: true });
+      const fbUser = auth.currentUser;
+      setUser({
+        ...data.user,
+        displayName: data.user.fullName || fbUser?.displayName || data.user.email,
+        photoURL: data.profile?.photoURL || fbUser?.photoURL || '',
+        emailVerified: fbUser?.emailVerified ?? true,
+        provider: fbUser ? 'google' : 'password',
+      });
       setProfile(data.profile);
       setStaffRole(data.staffRole);
 
@@ -157,18 +178,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  // Register PWA service worker for offline shell + mobile push alerts
+  // Register PWA service worker
   useEffect(() => {
     if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => undefined);
     }
   }, []);
 
-  // Real-time SSE subscriptions (jobs, auto-expiry removals, sources, exams, live toasts)
+  // Real-time SSE + Firebase Auth state synchronization
   useEffect(() => {
-    const unsubConn = subscribeLiveEvent('connected', () => {
-      setLiveSyncActive(true);
-    });
+    const unsubConn = subscribeLiveEvent('connected', () => setLiveSyncActive(true));
     const unsubOpps = subscribePublicOpportunities(
       (opps) => {
         setOpportunities(opps);
@@ -176,15 +195,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setLiveSyncActive(true);
         setLastLiveSyncAt(new Date().toLocaleTimeString('en-IN', { hour12: false }));
       },
-      () => {
-        setLoadingData(false);
-      }
+      () => setLoadingData(false)
     );
     const unsubExpired = subscribeLiveEvent('opportunity_expired', (payload) => {
       const count = Number((payload.data as { count?: number })?.count ?? 0);
-      if (count > 0) {
-        showToast(`${count} finished job(s) passed their deadline and were automatically removed.`);
-      }
+      if (count > 0) showToast(`${count} finished job(s) passed their deadline and were removed.`);
     });
     const unsubNotifToast = subscribeLiveEvent('notification_created', (payload) => {
       const n = (payload.data as { notification?: NotificationItem })?.notification;
@@ -193,8 +208,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const unsubSources = subscribePublicSources((srcs) => setSources(srcs));
     const unsubExams = subscribeExamCalendar((items) => setExamCalendar(items));
 
-    // Hydrate existing session on boot
-    refreshUserData().finally(() => setAuthReady(true));
+    const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
+      if (fbUser || getSessionToken()) {
+        await refreshUserData();
+      } else {
+        setUser(null);
+        setProfile(null);
+        setStaffRole(null);
+        setSavedOpportunities([]);
+        setApplications([]);
+        setNotifications([]);
+      }
+      setAuthReady(true);
+    });
 
     return () => {
       unsubConn();
@@ -203,6 +229,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubNotifToast();
       unsubSources();
       unsubExams();
+      unsubAuth();
     };
   }, [refreshUserData, showToast]);
 
@@ -212,6 +239,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setNotifications(items);
     });
   }, [user?.uid]);
+
+  const signInWithGoogleAccount = async () => {
+    const cred = await signInWithGoogle();
+    const idToken = await cred.user.getIdToken(true);
+    // Immediately verify ID token & sync user profile on shared backend (never duplicates!)
+    const resp = await fetch('/api/auth/me', {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => ({}));
+      throw new Error((data as { error?: string }).error || 'Backend could not verify Google sign-in session.');
+    }
+    await refreshUserData();
+  };
 
   const signIn = async (email?: string, password?: string) => {
     if (!email || !password) {
@@ -223,9 +264,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       body: JSON.stringify({ email, password }),
     });
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      throw new Error((data as { error?: string }).error || 'Sign-in failed.');
-    }
+    if (!resp.ok) throw new Error((data as { error?: string }).error || 'Sign-in failed.');
     setSessionToken(data.token);
     await refreshUserData();
   };
@@ -237,15 +276,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       body: JSON.stringify({ email, password, fullName }),
     });
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      throw new Error((data as { error?: string }).error || 'Registration failed.');
-    }
+    if (!resp.ok) throw new Error((data as { error?: string }).error || 'Registration failed.');
     setSessionToken(data.token);
     await refreshUserData();
   };
 
   const signOutUser = async () => {
-    await authFetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+    if (auth.currentUser) {
+      await firebaseSignOut().catch(() => undefined);
+    }
+    if (getSessionToken()) {
+      await authFetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+      setSessionToken('');
+    }
+    setUser(null);
+    setProfile(null);
+    setStaffRole(null);
+    setSavedOpportunities([]);
+    setApplications([]);
+    setNotifications([]);
+  };
+
+  const deleteAccount = async () => {
+    const resp = await authFetch('/api/auth/account', { method: 'DELETE' });
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => ({}));
+      throw new Error((data as { error?: string }).error || 'Failed to delete account data from backend.');
+    }
+    // Also remove Firebase Auth user if signed in with Google/Firebase
+    if (auth.currentUser) {
+      await deleteFirebaseAccount().catch(() => undefined);
+    }
     setSessionToken('');
     setUser(null);
     setProfile(null);
@@ -295,9 +356,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         lastLiveSyncAt,
         liveToast,
         dismissToast: () => setLiveToast(''),
+        signInWithGoogleAccount,
         signIn,
         register,
         signOutUser,
+        deleteAccount,
         refreshPublicData,
         refreshUserData,
         updateProfile,

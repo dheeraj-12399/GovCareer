@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
   Bell,
   CheckCircle2,
   Clock,
+  Copy,
   ExternalLink,
   Flag,
   Plus,
@@ -12,33 +14,55 @@ import {
   Send,
   Settings,
   Shield,
+  Smartphone,
   Trash2,
+  Upload,
+  Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import {
-  createNotification,
+  deleteAppRelease,
   deleteOpportunity,
   extendOpportunityDeadline,
+  listAllAppReleases,
   listAllOpportunitiesForStaff,
+  listAllUsers,
   listLinkReportsForStaff,
+  publishOrRollbackRelease,
+  saveAppRelease,
   saveOpportunity,
+  setUserAccountStatus,
   triggerExpirySweepNow,
   updateLinkReport,
 } from '../lib/dataService.ts';
 import { OPPORTUNITY_CATEGORIES } from '../data/taxonomy.ts';
-import type { AppRoute, LinkReport, Opportunity, OpportunitySector } from '../types/govcareer.ts';
+import type { AppRelease, AppRoute, LinkReport, Opportunity, OpportunitySector, UserProfile } from '../types/govcareer.ts';
 
-type Tab = 'overview' | 'jobs' | 'feeds' | 'alerts' | 'reports' | 'settings';
+type Tab = 'overview' | 'jobs' | 'duplicates' | 'feeds' | 'alerts' | 'users' | 'releases' | 'reports' | 'settings';
 
 interface LiveFeedInfo {
   id: string;
   name: string;
-  type: string;
   url: string;
   sector: string;
-  defaultCategory: string;
+}
+
+interface DuplicateGroup {
+  key: string;
+  count: number;
+  items: Array<{ id: string; title: string; organisation: string; category: string; applicationEndDate?: string; status: string }>;
+}
+
+interface CampaignRecord {
+  id: string;
+  title: string;
+  category: string;
+  fcmSent: number;
+  webPushSent: number;
+  telegramSent: number;
+  createdAt: string;
 }
 
 interface AdminSettings {
@@ -59,17 +83,31 @@ interface AdminSettings {
   };
   push?: {
     activeSubscriptions: number;
+    registeredAndroidDevices?: number;
+    fcmHttpV1Ready?: boolean;
     telegramConfigured: boolean;
   };
 }
 
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '—';
+  const mb = bytes / (1024 * 1024);
+  return mb >= 1 ? `${mb.toFixed(2)} MB` : `${Math.round(bytes / 1024)} KB`;
+}
+
 export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> = ({ onNavigate }) => {
-  const { user, isStaff, isAdmin, refreshPublicData } = useAuth();
+  const { user, isStaff, isAdmin, isSuperAdmin, refreshPublicData } = useAuth();
   const [tab, setTab] = useState<Tab>('overview');
   const [jobs, setJobs] = useState<Opportunity[]>([]);
   const [feeds, setFeeds] = useState<LiveFeedInfo[]>([]);
+  const [duplicates, setDuplicates] = useState<DuplicateGroup[]>([]);
+  const [campaigns, setCampaigns] = useState<CampaignRecord[]>([]);
+  const [usersList, setUsersList] = useState<UserProfile[]>([]);
+  const [releases, setReleases] = useState<AppRelease[]>([]);
   const [reports, setReports] = useState<LinkReport[]>([]);
   const [settings, setSettings] = useState<AdminSettings | null>(null);
+  const [health, setHealth] = useState<Record<string, unknown> | null>(null);
+
   const [jobFilter, setJobFilter] = useState<'active' | 'expired' | 'all'>('active');
   const [search, setSearch] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
@@ -80,7 +118,7 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
   const [newTitle, setNewTitle] = useState('');
   const [newOrg, setNewOrg] = useState('');
   const [newSector, setNewSector] = useState<OpportunitySector>('government');
-  const [newCategory, setNewCategory] = useState('Central Government');
+  const [newCategory, setNewCategory] = useState('Indian Army & Agniveer');
   const [newLocation, setNewLocation] = useState('All India');
   const [newEndDate, setNewEndDate] = useState('');
   const [newVacancies, setNewVacancies] = useState('');
@@ -92,21 +130,45 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
   // Broadcast Alert Form
   const [alertTitle, setAlertTitle] = useState('');
   const [alertBody, setAlertBody] = useState('');
-  const [alertCategory, setAlertCategory] = useState('Central Government');
+  const [alertCategory, setAlertCategory] = useState('Broadcast');
+  const [alertTopic, setAlertTopic] = useState('');
   const [telegramToken, setTelegramToken] = useState('');
+
+  // APK Release Form (aligned to com.govcareer.app!)
+  const [relVerName, setRelVerName] = useState('');
+  const [relVerCode, setRelVerCode] = useState('2');
+  const [relMinAndroid, setRelMinAndroid] = useState('Android 7.0 (API 24)');
+  const [relSize, setRelSize] = useState('');
+  const [relSha256, setRelSha256] = useState('');
+  const [relCertSha256, setRelCertSha256] = useState('');
+  const [relUrl, setRelUrl] = useState('');
+  const [relNotes, setRelNotes] = useState('');
+  const [relType, setRelType] = useState<'optional' | 'critical'>('optional');
+  const [apkCheckNote, setApkCheckNote] = useState('');
 
   const loadAll = useCallback(async () => {
     try {
-      const [allJobs, feedResp, repList, setResp] = await Promise.all([
-        listAllOpportunitiesForStaff(),
-        fetch('/api/live-feeds').then((r) => r.json()).catch(() => ({ feeds: [] })),
-        listLinkReportsForStaff().catch(() => [] as LinkReport[]),
-        isAdmin ? authFetch('/api/admin/settings').then((r) => (r.ok ? r.json() : null)).catch(() => null) : Promise.resolve(null),
-      ]);
+      const [allJobs, feedResp, dupResp, cmpResp, repList, healthResp, setResp, usrList, relList] =
+        await Promise.all([
+          listAllOpportunitiesForStaff(),
+          fetch('/api/live-feeds').then((r) => r.json()).catch(() => ({ feeds: [] })),
+          authFetch('/api/admin/duplicates').then((r) => (r.ok ? r.json() : { groups: [] })).catch(() => ({ groups: [] })),
+          authFetch('/api/admin/campaigns').then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
+          listLinkReportsForStaff().catch(() => [] as LinkReport[]),
+          fetch('/api/health').then((r) => r.json()).catch(() => null),
+          isAdmin ? authFetch('/api/admin/settings').then((r) => (r.ok ? r.json() : null)).catch(() => null) : Promise.resolve(null),
+          isAdmin ? listAllUsers().catch(() => [] as UserProfile[]) : Promise.resolve([] as UserProfile[]),
+          isAdmin ? listAllAppReleases().catch(() => [] as AppRelease[]) : Promise.resolve([] as AppRelease[]),
+        ]);
       setJobs(allJobs);
       setFeeds((feedResp as { feeds?: LiveFeedInfo[] }).feeds ?? []);
+      setDuplicates((dupResp as { groups?: DuplicateGroup[] }).groups ?? []);
+      setCampaigns((cmpResp as { items?: CampaignRecord[] }).items ?? []);
       setReports(repList);
+      setHealth(healthResp as Record<string, unknown> | null);
       if (setResp) setSettings(setResp as AdminSettings);
+      setUsersList(usrList);
+      setReleases(relList);
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Could not load admin data.');
     }
@@ -122,7 +184,7 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
         <Shield className="w-8 h-8 text-indigo-800 mx-auto" />
         <h1 className="font-display text-2xl font-bold text-slate-950">Admin Access Required</h1>
         <p className="text-sm text-slate-600">
-          Sign in with your administrator account to manage live jobs, auto-sync feeds, and mobile push alerts.
+          Sign in with your administrator account to manage live jobs, duplicates, FCM campaigns, users, and signed APK releases.
         </p>
         <button
           type="button"
@@ -143,13 +205,13 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
     (j) => {
       if (!search.trim()) return true;
       const q = search.toLowerCase();
-      return `${j.title} ${j.organisation} ${j.category}`.toLowerCase().includes(q);
+      return `${j.title} ${j.organisation} ${j.category} ${j.subCategory ?? ''}`.toLowerCase().includes(q);
     }
   );
 
   const handleSyncLiveFeeds = async () => {
     setBusy(true);
-    setStatusMsg('Fetching real-world jobs from live feeds…');
+    setStatusMsg('Fetching real-world jobs (Govt, Army/Agniveer, Navy, Air Force, CAPF, Tech)…');
     try {
       const resp = await authFetch('/api/live-sync', {
         method: 'POST',
@@ -201,7 +263,7 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
           vacanciesText: newVacancies.trim(),
           salaryText: newSalary.trim(),
           applicationEndDate: newEndDate.trim(),
-          summary: newSummary.trim() || 'Verified listing added by administrator. Apply on the official portal.',
+          summary: newSummary.trim() || 'Verified listing published by administrator. Apply on the official portal.',
           sourceName: newOrg.trim(),
           sourceUrl: newApplyUrl.trim(),
           notificationUrl: newApplyUrl.trim(),
@@ -229,18 +291,105 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
     e.preventDefault();
     setBusy(true);
     try {
-      await createNotification({
-        userId: 'ALL',
-        title: alertTitle.trim(),
-        message: alertBody.trim(),
-        category: alertCategory,
+      const resp = await authFetch('/api/fcm/send', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: alertTitle.trim(),
+          body: alertBody.trim(),
+          category: alertCategory,
+          topic: alertTopic.trim() || undefined,
+        }),
       });
+      const data = (await resp.json()) as { message?: string; error?: string };
+      if (!resp.ok) throw new Error(data.error || 'Campaign failed.');
       setAlertTitle('');
       setAlertBody('');
-      setStatusMsg('Alert broadcast sent to all web & mobile push subscribers!');
+      setStatusMsg(`Campaign dispatched: ${data.message || 'Done.'}`);
       await loadAll();
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Broadcast failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleInspectApk = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setApkCheckNote('');
+    if (!file.name.toLowerCase().endsWith('.apk')) {
+      setApkCheckNote('Rejected: select a valid .apk file.');
+      return;
+    }
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) {
+      setApkCheckNote('Rejected: invalid APK ZIP magic header.');
+      return;
+    }
+    const hashBuf = await crypto.subtle.digest('SHA-256', buf);
+    const hex = Array.from(new Uint8Array(hashBuf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    setRelSize(String(file.size));
+    setRelSha256(hex);
+    setApkCheckNote(`Verified APK archive (${formatBytes(file.size)}). SHA-256 auto-filled. Upload this file to HTTPS storage (GitHub Releases / Cloudflare R2 / S3) and paste its HTTPS URL below.`);
+  };
+
+  const handleRegisterRelease = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!relUrl.startsWith('https://')) {
+      setStatusMsg('APK download URL must start with https://');
+      return;
+    }
+    if (!/^[a-fA-F0-9]{64}$/.test(relSha256.trim())) {
+      setStatusMsg('Enter a valid 64-character SHA-256 checksum.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await saveAppRelease(
+        {
+          id: `rel-v${relVerCode}-${Date.now().toString(36)}`,
+          packageName: 'com.govcareer.app',
+          versionName: relVerName.trim(),
+          versionCode: Number(relVerCode) || 2,
+          releaseDate: new Date().toISOString().slice(0, 10),
+          minAndroidVersion: relMinAndroid.trim(),
+          signingCertSha256: relCertSha256.trim().toLowerCase(),
+          fileSizeBytes: Number(relSize) || 0,
+          sha256Checksum: relSha256.trim().toLowerCase(),
+          objectStorageUrl: relUrl.trim(),
+          releaseNotes: relNotes.trim(),
+          updateType: relType,
+          status: 'draft',
+          isCurrent: false,
+          downloadCount: 0,
+          malwareScanStatus: 'pending',
+          createdBy: user.uid,
+        },
+        true
+      );
+      setRelVerName(''); setRelUrl(''); setRelNotes(''); setRelSha256(''); setRelSize(''); setApkCheckNote('');
+      setStatusMsg('Draft APK release saved! Click "Publish Live" to show it on /download-app.');
+      await loadAll();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to save release.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveDuplicates = async (ids: string[]) => {
+    setBusy(true);
+    try {
+      const resp = await authFetch('/api/admin/duplicates/remove', {
+        method: 'POST',
+        body: JSON.stringify({ removeIds: ids }),
+      });
+      const d = (await resp.json()) as { deleted?: number };
+      setStatusMsg(`Removed ${d.deleted ?? 0} duplicate record(s).`);
+      await Promise.all([loadAll(), refreshPublicData()]);
     } finally {
       setBusy(false);
     }
@@ -253,14 +402,11 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
     try {
       const resp = await authFetch('/api/admin/settings', {
         method: 'PUT',
-        body: JSON.stringify({
-          ...settings,
-          telegramBotToken: telegramToken.trim() || undefined,
-        }),
+        body: JSON.stringify({ ...settings, telegramBotToken: telegramToken.trim() || undefined }),
       });
       if (!resp.ok) throw new Error('Could not save settings.');
       setTelegramToken('');
-      setStatusMsg('Automation schedule saved and restarted immediately.');
+      setStatusMsg('Automation schedule saved and restarted.');
       await loadAll();
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Error saving settings.');
@@ -284,10 +430,13 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
   };
 
   const TABS: { id: Tab; label: string; count?: number }[] = [
-    { id: 'overview', label: 'Overview' },
+    { id: 'overview', label: 'Health & Overview' },
     { id: 'jobs', label: 'Jobs', count: activeJobs.length },
-    { id: 'feeds', label: 'Live Feeds', count: feeds.length },
-    { id: 'alerts', label: 'Mobile Alerts' },
+    { id: 'duplicates', label: 'Duplicates', count: duplicates.length || undefined },
+    { id: 'feeds', label: 'Live Sources', count: feeds.length },
+    { id: 'alerts', label: 'Campaigns' },
+    ...(isAdmin ? [{ id: 'users' as Tab, label: 'Users', count: usersList.length }] : []),
+    ...(isAdmin ? [{ id: 'releases' as Tab, label: 'APK Releases', count: releases.length }] : []),
     { id: 'reports', label: 'Reports', count: openReports.length || undefined },
     ...(isAdmin ? [{ id: 'settings' as Tab, label: 'Settings' }] : []),
   ];
@@ -296,8 +445,8 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 pb-5">
         <div>
-          <p className="text-xs font-semibold text-indigo-800 uppercase tracking-wider">Founder Console</p>
-          <h1 className="font-display text-3xl font-bold tracking-tight text-slate-950">GovCareer Admin</h1>
+          <p className="text-xs font-semibold text-indigo-800 uppercase tracking-wider">Unified Admin Console</p>
+          <h1 className="font-display text-3xl font-bold tracking-tight text-slate-950">GovCareer Control Center</h1>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
@@ -306,16 +455,14 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
             onClick={() => void handleSyncLiveFeeds()}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-indigo-800 text-white rounded-lg hover:bg-indigo-900 cursor-pointer disabled:opacity-60"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-            Sync Live Jobs Now
+            <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} /> Sync Live Jobs
           </button>
           <button
             type="button"
             onClick={() => setShowAdd(true)}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-slate-950 text-white rounded-lg hover:bg-slate-800 cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" />
-            Add Job
+            <Plus className="w-3.5 h-3.5" /> Add Job
           </button>
         </div>
       </div>
@@ -323,13 +470,10 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
       {statusMsg && (
         <div className="px-4 py-3 bg-indigo-50 border border-indigo-200 rounded-xl text-xs font-medium text-indigo-950 flex items-center justify-between gap-3">
           <span>{statusMsg}</span>
-          <button type="button" onClick={() => setStatusMsg('')} className="cursor-pointer">
-            <X className="w-4 h-4" />
-          </button>
+          <button type="button" onClick={() => setStatusMsg('')} className="cursor-pointer"><X className="w-4 h-4" /></button>
         </div>
       )}
 
-      {/* Clean Tab Strip */}
       <div className="flex gap-1.5 overflow-x-auto pb-1">
         {TABS.map((t) => (
           <button
@@ -337,30 +481,26 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
             type="button"
             onClick={() => setTab(t.id)}
             className={`px-3.5 py-2 text-xs font-semibold rounded-lg whitespace-nowrap cursor-pointer transition-colors ${
-              tab === t.id
-                ? 'bg-slate-950 text-white'
-                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+              tab === t.id ? 'bg-slate-950 text-white' : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
             }`}
           >
             {t.label}
             {t.count !== undefined && (
-              <span className={`ml-1.5 font-mono ${tab === t.id ? 'text-sky-300' : 'text-slate-400'}`}>
-                {t.count}
-              </span>
+              <span className={`ml-1.5 font-mono ${tab === t.id ? 'text-sky-300' : 'text-slate-400'}`}>{t.count}</span>
             )}
           </button>
         ))}
       </div>
 
-      {/* OVERVIEW */}
+      {/* OVERVIEW & SYSTEM HEALTH */}
       {tab === 'overview' && (
         <div className="space-y-6">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             {[
-              { label: 'Live Active Jobs', value: activeJobs.length, sub: 'Shown to users now' },
-              { label: 'Expired & Auto-Removed', value: expiredJobs.length, sub: 'Hidden from public site' },
-              { label: 'Live Job Feeds', value: feeds.length, sub: `Sync every ${settings?.sourceSyncIntervalMinutes ?? 15}m` },
-              { label: 'Mobile Push Devices', value: settings?.push?.activeSubscriptions ?? 0, sub: 'VAPID Web Push ready' },
+              { label: 'Live Active Jobs', value: activeJobs.length, sub: 'Synced to Web & Android' },
+              { label: 'Expired & Removed', value: expiredJobs.length, sub: 'Auto-hidden from public' },
+              { label: 'Push Subscribers', value: (settings?.push?.activeSubscriptions ?? 0) + (settings?.push?.registeredAndroidDevices ?? 0), sub: `Web: ${settings?.push?.activeSubscriptions ?? 0} · Android FCM: ${settings?.push?.registeredAndroidDevices ?? 0}` },
+              { label: 'Server Memory', value: `${String(health?.memoryRssMb ?? '—')} MB`, sub: `Uptime: ${String(health?.uptimeSeconds ?? 0)}s` },
             ].map((card) => (
               <div key={card.label} className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
                 <div className="text-xs text-slate-500 font-medium">{card.label}</div>
@@ -370,35 +510,38 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
             ))}
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-950">
-                <Clock className="w-4 h-4 text-emerald-700" />
-                Automatic Deadline Cleanup
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex items-center justify-between flex-wrap gap-3">
+              <div className="flex items-center gap-2 font-semibold text-sm text-slate-950">
+                <Activity className="w-4 h-4 text-emerald-700" /> System Health Matrix
               </div>
-              <p className="text-xs text-slate-600">
-                Last live sync:{' '}
-                <strong>
-                  {settings?.scheduler?.lastLiveFeedSyncAt
-                    ? new Date(settings.scheduler.lastLiveFeedSyncAt).toLocaleString('en-IN')
-                    : 'Running automatically…'}
-                </strong>{' '}
-                · Last expiry sweep:{' '}
-                <strong>
-                  {settings?.scheduler?.lastExpirySweepAt
-                    ? new Date(settings.scheduler.lastExpirySweepAt).toLocaleString('en-IN')
-                    : 'Active'}
-                </strong>
-              </p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSweepExpired()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg text-slate-800 hover:bg-slate-50 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Run Expiry Sweep Now
+              </button>
             </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleSweepExpired()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold border border-slate-300 rounded-lg text-slate-800 hover:bg-slate-50 cursor-pointer shrink-0"
-            >
-              <Trash2 className="w-3.5 h-3.5" /> Run Expiry Sweep Now
-            </button>
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+              {[
+                { label: 'Firebase ID Token Verification', ok: true, note: 'Project: skillful-braid-cqvh5' },
+                { label: 'Live SQLite WAL Database', ok: Boolean(health?.ok), note: 'Shared Web + Android API' },
+                { label: 'Auto-Expiry Scheduler', ok: Boolean(settings?.autoExpiryEnabled ?? true), note: `Every ${settings?.expiryIntervalSeconds ?? 60}s (IST)` },
+                { label: 'VAPID Web Push (PWA)', ok: Boolean(health?.webPushConfigured), note: 'Active zero-config' },
+                { label: 'FCM HTTP v1 (Android)', ok: Boolean(settings?.push?.fcmHttpV1Ready), note: settings?.push?.fcmHttpV1Ready ? 'Service account ready' : 'Set FIREBASE_SERVICE_ACCOUNT_JSON' },
+                { label: 'SSE Real-Time Stream', ok: true, note: `${String(health?.activeSseConnections ?? 0)} open connection(s)` },
+              ].map((s) => (
+                <div key={s.label} className="p-3 rounded-lg border border-slate-200 bg-slate-50 space-y-0.5">
+                  <div className="flex items-center justify-between gap-2 font-semibold text-slate-900">
+                    <span>{s.label}</span>
+                    <span className={s.ok ? 'text-emerald-700' : 'text-amber-700'}>{s.ok ? 'READY' : 'SETUP'}</span>
+                  </div>
+                  <div className="text-slate-500">{s.note}</div>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}
@@ -425,7 +568,7 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search title, org, category…"
+              placeholder="Search title, org, Agniveer…"
               className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white sm:w-64"
             />
           </div>
@@ -434,70 +577,34 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
             {filteredJobs.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">No jobs in this view.</div>
             ) : (
-              filteredJobs.slice(0, 80).map((job) => (
+              filteredJobs.slice(0, 100).map((job) => (
                 <div key={job.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span
-                        className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${
-                          job.status === 'expired'
-                            ? 'bg-slate-200 text-slate-700'
-                            : job.status === 'closing_soon'
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-emerald-50 text-emerald-800'
-                        }`}
-                      >
+                      <span className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${job.status === 'expired' ? 'bg-slate-200 text-slate-700' : job.status === 'closing_soon' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-50 text-emerald-800'}`}>
                         {job.status.replace('_', ' ')}
                       </span>
-                      <span className="text-xs text-slate-500">{job.category}</span>
-                      {job.applicationEndDate && (
-                        <span className="text-xs font-mono text-slate-600">Due: {job.applicationEndDate}</span>
+                      <span className="text-xs text-slate-500">{job.subCategory || job.category}</span>
+                      {job.noticeType && job.noticeType !== 'new' && (
+                        <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 bg-amber-100 text-amber-900 rounded">{job.noticeType}</span>
                       )}
+                      {job.applicationEndDate && <span className="text-xs font-mono text-slate-600">Due: {job.applicationEndDate}</span>}
                     </div>
                     <div className="text-sm font-semibold text-slate-950 truncate">{job.title}</div>
                     <div className="text-xs text-slate-500">{job.organisation}</div>
                   </div>
-
                   <div className="flex items-center gap-2 shrink-0 flex-wrap">
                     {job.status === 'expired' && (
                       <>
-                        <input
-                          type="date"
-                          value={extendDates[job.id] || '2027-03-31'}
-                          onChange={(e) => setExtendDates((p) => ({ ...p, [job.id]: e.target.value }))}
-                          className="px-2 py-1 text-xs border border-slate-300 rounded"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleExtend(job)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-emerald-700 text-white rounded cursor-pointer"
-                        >
-                          <RotateCcw className="w-3 h-3" /> Restore
-                        </button>
+                        <input type="date" value={extendDates[job.id] || '2027-03-31'} onChange={(e) => setExtendDates((p) => ({ ...p, [job.id]: e.target.value }))} className="px-2 py-1 text-xs border border-slate-300 rounded" />
+                        <button type="button" onClick={() => void handleExtend(job)} className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-emerald-700 text-white rounded cursor-pointer"><RotateCcw className="w-3 h-3" /> Restore</button>
                       </>
                     )}
                     {job.applicationUrl && (
-                      <a
-                        href={job.applicationUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border border-slate-300 rounded text-slate-700 hover:bg-slate-50"
-                      >
-                        Link <ExternalLink className="w-3 h-3" />
-                      </a>
+                      <a href={job.applicationUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border border-slate-300 rounded text-slate-700 hover:bg-slate-50">Link <ExternalLink className="w-3 h-3" /></a>
                     )}
                     {isAdmin && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await deleteOpportunity(job.id);
-                          setStatusMsg(`Deleted: ${job.title}`);
-                          await Promise.all([loadAll(), refreshPublicData()]);
-                        }}
-                        className="px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50 rounded cursor-pointer"
-                      >
-                        Delete
-                      </button>
+                      <button type="button" onClick={async () => { await deleteOpportunity(job.id); setStatusMsg(`Deleted: ${job.title}`); await Promise.all([loadAll(), refreshPublicData()]); }} className="px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50 rounded cursor-pointer">Delete</button>
                     )}
                   </div>
                 </div>
@@ -507,7 +614,45 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
         </div>
       )}
 
-      {/* LIVE FEEDS */}
+      {/* DUPLICATE DETECTION */}
+      {tab === 'duplicates' && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="flex items-center gap-2">
+            <Copy className="w-4 h-4 text-indigo-800" />
+            <h2 className="font-display text-lg font-bold text-slate-950">Duplicate Job Detection ({duplicates.length} group(s))</h2>
+          </div>
+          {duplicates.length === 0 ? (
+            <p className="text-sm text-emerald-700 font-medium">No duplicate listings detected across the live database.</p>
+          ) : (
+            <div className="space-y-4">
+              {duplicates.map((g) => (
+                <div key={g.key} className="border border-slate-200 rounded-xl p-4 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700">{g.count} matching records</span>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveDuplicates(g.items.slice(1).map((x) => x.id))}
+                        className="px-3 py-1 text-xs font-semibold bg-rose-700 text-white rounded-lg cursor-pointer"
+                      >
+                        Keep Newest & Remove {g.items.length - 1} Duplicate(s)
+                      </button>
+                    )}
+                  </div>
+                  {g.items.map((item, idx) => (
+                    <div key={item.id} className="text-xs text-slate-700 flex items-center justify-between gap-2 py-1 border-t border-slate-100">
+                      <span className="truncate">{idx === 0 ? '★ ' : ''}{item.title} ({item.organisation})</span>
+                      <span className="font-mono text-slate-400 shrink-0">{item.status}</span>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* LIVE SOURCES */}
       {tab === 'feeds' && (
         <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
           {feeds.map((f) => (
@@ -516,72 +661,173 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span className="font-semibold text-sm text-slate-950">{f.name}</span>
-                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 bg-slate-100 text-slate-600 rounded">
-                    {f.sector}
-                  </span>
+                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 bg-slate-100 text-slate-600 rounded">{f.sector}</span>
                 </div>
                 <div className="text-xs font-mono text-slate-500 truncate">{f.url}</div>
               </div>
-              <a
-                href={f.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-800 hover:underline shrink-0"
-              >
-                Inspect Feed <ExternalLink className="w-3 h-3" />
+              <a href={f.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-800 hover:underline shrink-0">
+                Inspect <ExternalLink className="w-3 h-3" />
               </a>
             </div>
           ))}
         </div>
       )}
 
-      {/* MOBILE ALERTS */}
+      {/* NOTIFICATION CAMPAIGNS */}
       {tab === 'alerts' && (
-        <form onSubmit={handleBroadcast} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4 max-w-2xl">
-          <div className="flex items-center gap-2">
-            <Bell className="w-5 h-5 text-indigo-800" />
-            <h2 className="font-display text-lg font-bold text-slate-950">Send Mobile Push Broadcast</h2>
-          </div>
-          <p className="text-xs text-slate-600">
-            Sends an instant lock-screen notification to all subscribed phones/browsers, saves in the Notifications tab, and pushes to Telegram if enabled.
-          </p>
-          <input
-            required
-            placeholder="Alert headline (e.g. SSC CGL 2027 Notification Out!)"
-            value={alertTitle}
-            onChange={(e) => setAlertTitle(e.target.value)}
-            className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg"
-          />
-          <textarea
-            required
-            rows={3}
-            placeholder="Short message with deadline and action..."
-            value={alertBody}
-            onChange={(e) => setAlertBody(e.target.value)}
-            className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg"
-          />
-          <select
-            value={alertCategory}
-            onChange={(e) => setAlertCategory(e.target.value)}
-            className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-          >
-            <option value="Broadcast">All Subscribers (Broadcast)</option>
-            {OPPORTUNITY_CATEGORIES.map((c) => (
-              <option key={c.id} value={c.label}>
-                {c.label}
-              </option>
-            ))}
-          </select>
-          <div>
-            <button
-              type="submit"
-              disabled={busy}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-indigo-800 text-white rounded-lg hover:bg-indigo-900 cursor-pointer disabled:opacity-60"
-            >
-              <Send className="w-4 h-4" /> Send Push Notification Now
+        <div className="grid lg:grid-cols-12 gap-6">
+          <form onSubmit={handleBroadcast} className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex items-center gap-2">
+              <Bell className="w-5 h-5 text-indigo-800" />
+              <h2 className="font-display text-lg font-bold text-slate-950">Send Push Campaign</h2>
+            </div>
+            <input required placeholder="Alert headline (e.g. Army Agniveer GD Notification Out!)" value={alertTitle} onChange={(e) => setAlertTitle(e.target.value)} className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg" />
+            <textarea required rows={3} placeholder="Short message with last date & action..." value={alertBody} onChange={(e) => setAlertBody(e.target.value)} className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg" />
+            <div className="grid sm:grid-cols-2 gap-3">
+              <select value={alertCategory} onChange={(e) => setAlertCategory(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
+                <option value="Broadcast">All Subscribers (Broadcast)</option>
+                {OPPORTUNITY_CATEGORIES.map((c) => <option key={c.id} value={c.label}>{c.label}</option>)}
+              </select>
+              <input placeholder="Optional FCM topic (e.g. defence_agniveer)" value={alertTopic} onChange={(e) => setAlertTopic(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+            </div>
+            <button type="submit" disabled={busy} className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-indigo-800 text-white rounded-lg hover:bg-indigo-900 cursor-pointer disabled:opacity-60">
+              <Send className="w-4 h-4" /> Send to Android, Web & Telegram
             </button>
+          </form>
+
+          <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+            <h3 className="font-display text-lg font-bold text-slate-950">Recent Campaign History</h3>
+            {campaigns.length === 0 ? (
+              <p className="text-xs text-slate-500">No campaigns sent yet.</p>
+            ) : (
+              <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto">
+                {campaigns.map((c) => (
+                  <div key={c.id} className="py-3 space-y-0.5 text-xs">
+                    <div className="font-semibold text-slate-900">{c.title}</div>
+                    <div className="text-slate-500">
+                      {c.category} · FCM: {c.fcmSent} · WebPush: {c.webPushSent} · TG: {c.telegramSent ? 'Yes' : 'No'}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
-        </form>
+        </div>
+      )}
+
+      {/* USERS MANAGEMENT */}
+      {tab === 'users' && isAdmin && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="flex items-center gap-2">
+            <Users className="w-4 h-4 text-indigo-800" />
+            <h2 className="font-display text-lg font-bold text-slate-950">Registered Accounts ({usersList.length})</h2>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {usersList.map((u) => (
+              <div key={u.uid} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm">
+                <div className="flex items-center gap-3 min-w-0">
+                  {u.photoURL ? (
+                    <img src={u.photoURL} alt={u.fullName} referrerPolicy="no-referrer" className="w-8 h-8 rounded-full object-cover" />
+                  ) : (
+                    <div className="w-8 h-8 rounded-full bg-slate-200 flex items-center justify-center text-xs font-bold text-slate-700">{(u.fullName || u.email || 'U')[0].toUpperCase()}</div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-950 truncate">{u.fullName}</div>
+                    <div className="text-xs text-slate-500 truncate">{u.email} · {u.authProvider || 'password'} · {u.status}</div>
+                  </div>
+                </div>
+                {isSuperAdmin && u.uid !== user.uid && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await setUserAccountStatus(u.uid, u.status === 'suspended' ? 'active' : 'suspended');
+                      await loadAll();
+                    }}
+                    className="text-xs font-semibold px-3 py-1 border border-slate-300 rounded-lg cursor-pointer self-start"
+                  >
+                    {u.status === 'suspended' ? 'Restore' : 'Suspend'}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* APK RELEASES (com.govcareer.app) */}
+      {tab === 'releases' && isAdmin && (
+        <div className="space-y-6">
+          <form onSubmit={handleRegisterRelease} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2">
+                <Smartphone className="w-5 h-5 text-indigo-800" />
+                <h2 className="font-display text-lg font-bold text-slate-950">Publish Signed Android APK (com.govcareer.app)</h2>
+              </div>
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-100 border border-slate-300 rounded-lg cursor-pointer hover:bg-slate-200">
+                <Upload className="w-3.5 h-3.5" /> Inspect Local .APK
+                <input type="file" accept=".apk" onChange={(e) => void handleInspectApk(e)} className="hidden" />
+              </label>
+            </div>
+            {apkCheckNote && <div className="p-3 text-xs bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-900">{apkCheckNote}</div>}
+            <div className="grid sm:grid-cols-3 gap-3">
+              <input required placeholder="Version Name (e.g. 1.1.0)" value={relVerName} onChange={(e) => setRelVerName(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+              <input required type="number" min={1} placeholder="Version Code (e.g. 2)" value={relVerCode} onChange={(e) => setRelVerCode(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+              <input placeholder="Min Android" value={relMinAndroid} onChange={(e) => setRelMinAndroid(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+              <input required type="url" placeholder="HTTPS APK Storage URL (GitHub Release / R2 / S3)" value={relUrl} onChange={(e) => setRelUrl(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg sm:col-span-2" />
+              <input type="number" placeholder="File Size (bytes)" value={relSize} onChange={(e) => setRelSize(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+              <input required placeholder="APK File SHA-256 (64 hex chars)" value={relSha256} onChange={(e) => setRelSha256(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg sm:col-span-2 font-mono" />
+              <select value={relType} onChange={(e) => setRelType(e.target.value as 'optional' | 'critical')} className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
+                <option value="optional">Optional Update</option>
+                <option value="critical">Critical Update</option>
+              </select>
+              <input placeholder="Signing Cert SHA-256 (optional)" value={relCertSha256} onChange={(e) => setRelCertSha256(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg sm:col-span-3 font-mono" />
+            </div>
+            <textarea rows={3} placeholder="What's new in this release..." value={relNotes} onChange={(e) => setRelNotes(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+            <button type="submit" disabled={busy} className="px-5 py-2.5 text-sm font-semibold bg-slate-950 text-white rounded-lg cursor-pointer">Save Draft Release</button>
+          </form>
+
+          <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
+            {releases.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500">No APK releases registered yet.</div>
+            ) : (
+              releases.map((r) => (
+                <div key={r.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5 text-sm">
+                    <div className="font-semibold text-slate-950">
+                      v{r.versionName} (Code {r.versionCode}) {r.isCurrent && <span className="ml-2 text-[10px] font-bold px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded">LIVE</span>}
+                    </div>
+                    <div className="text-xs text-slate-500">{r.packageName} · {formatBytes(r.fileSizeBytes)} · {r.downloadCount} downloads · {r.status}</div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!r.isCurrent && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await publishOrRollbackRelease(r, releases, user.uid);
+                          setStatusMsg(`Published v${r.versionName} live on /download-app!`);
+                          await loadAll();
+                        }}
+                        className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg cursor-pointer"
+                      >
+                        Publish Live
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await deleteAppRelease(r.id);
+                        await loadAll();
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 rounded cursor-pointer"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
       )}
 
       {/* REPORTS */}
@@ -593,24 +839,12 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
             reports.map((r) => (
               <div key={r.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-0.5">
-                  <div className="flex items-center gap-2 text-xs text-slate-500">
-                    <Flag className="w-3.5 h-3.5 text-rose-600" />
-                    <span className="font-semibold uppercase">{r.reason.replace('_', ' ')}</span> · {r.status}
-                  </div>
+                  <div className="flex items-center gap-2 text-xs text-slate-500"><Flag className="w-3.5 h-3.5 text-rose-600" /><span className="font-semibold uppercase">{r.reason.replace('_', ' ')}</span> · {r.status}</div>
                   <div className="text-sm font-semibold text-slate-900">{r.opportunityTitle}</div>
                   {r.details && <div className="text-xs text-slate-600">{r.details}</div>}
                 </div>
                 {r.status !== 'resolved' && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await updateLinkReport(r.id, 'resolved', 'Reviewed by admin.');
-                      await loadAll();
-                    }}
-                    className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg cursor-pointer shrink-0"
-                  >
-                    Mark Resolved
-                  </button>
+                  <button type="button" onClick={async () => { await updateLinkReport(r.id, 'resolved', 'Reviewed.'); await loadAll(); }} className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg cursor-pointer shrink-0">Resolve</button>
                 )}
               </div>
             ))
@@ -623,102 +857,50 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
         <form onSubmit={handleSaveSettings} className="bg-white border border-slate-200 rounded-xl p-6 space-y-5 max-w-3xl">
           <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
             <Settings className="w-5 h-5 text-indigo-800" />
-            <h2 className="font-display text-lg font-bold text-slate-950">Automation & Telegram Channel</h2>
+            <h2 className="font-display text-lg font-bold text-slate-950">Automation & Telegram Settings</h2>
           </div>
-
           <div className="grid sm:grid-cols-2 gap-4 text-sm">
             <label className="flex items-center gap-2.5 p-3 border border-slate-200 rounded-lg cursor-pointer">
-              <input
-                type="checkbox"
-                checked={settings.autoExpiryEnabled}
-                onChange={(e) => setSettings({ ...settings, autoExpiryEnabled: e.target.checked })}
-              />
+              <input type="checkbox" checked={settings.autoExpiryEnabled} onChange={(e) => setSettings({ ...settings, autoExpiryEnabled: e.target.checked })} />
               <span>Auto-remove expired jobs</span>
             </label>
             <label className="flex items-center gap-2.5 p-3 border border-slate-200 rounded-lg cursor-pointer">
-              <input
-                type="checkbox"
-                checked={settings.autoSourceSyncEnabled}
-                onChange={(e) => setSettings({ ...settings, autoSourceSyncEnabled: e.target.checked })}
-              />
-              <span>Auto-sync real-world job feeds</span>
+              <input type="checkbox" checked={settings.autoSourceSyncEnabled} onChange={(e) => setSettings({ ...settings, autoSourceSyncEnabled: e.target.checked })} />
+              <span>Auto-sync real-world feeds</span>
             </label>
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">Feed sync interval (minutes)</label>
-              <input
-                type="number"
-                min={5}
-                max={1440}
-                value={settings.sourceSyncIntervalMinutes}
-                onChange={(e) => setSettings({ ...settings, sourceSyncIntervalMinutes: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
+              <input type="number" min={5} max={1440} value={settings.sourceSyncIntervalMinutes} onChange={(e) => setSettings({ ...settings, sourceSyncIntervalMinutes: Number(e.target.value) })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">Expiry sweep interval (seconds)</label>
-              <input
-                type="number"
-                min={30}
-                max={3600}
-                value={settings.expiryIntervalSeconds}
-                onChange={(e) => setSettings({ ...settings, expiryIntervalSeconds: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
+              <input type="number" min={30} max={3600} value={settings.expiryIntervalSeconds} onChange={(e) => setSettings({ ...settings, expiryIntervalSeconds: Number(e.target.value) })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
             </div>
           </div>
-
           <div className="pt-4 border-t border-slate-100 space-y-3">
             <label className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={settings.telegramEnabled}
-                onChange={(e) => setSettings({ ...settings, telegramEnabled: e.target.checked })}
-              />
+              <input type="checkbox" checked={settings.telegramEnabled} onChange={(e) => setSettings({ ...settings, telegramEnabled: e.target.checked })} />
               Auto-post new jobs to Telegram Mobile Channel
             </label>
             <div className="grid sm:grid-cols-2 gap-3">
-              <input
-                type="password"
-                placeholder={settings.telegramBotTokenSet ? 'Bot token saved (enter to update)' : 'Telegram Bot Token'}
-                value={telegramToken}
-                onChange={(e) => setTelegramToken(e.target.value)}
-                className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
-              <input
-                type="text"
-                placeholder="Chat / Channel ID (e.g. @yourchannel)"
-                value={settings.telegramChatId}
-                onChange={(e) => setSettings({ ...settings, telegramChatId: e.target.value })}
-                className="px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
+              <input type="password" placeholder={settings.telegramBotTokenSet ? 'Bot token saved' : 'Telegram Bot Token'} value={telegramToken} onChange={(e) => setTelegramToken(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+              <input type="text" placeholder="Chat / Channel ID" value={settings.telegramChatId} onChange={(e) => setSettings({ ...settings, telegramChatId: e.target.value })} className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
             </div>
           </div>
-
-          <button
-            type="submit"
-            disabled={busy}
-            className="inline-flex items-center gap-1.5 px-5 py-2.5 text-sm font-semibold bg-slate-950 text-white rounded-lg hover:bg-indigo-900 cursor-pointer"
-          >
-            <Save className="w-4 h-4" /> Save & Restart Scheduler
-          </button>
+          <button type="submit" disabled={busy} className="inline-flex items-center gap-1.5 px-5 py-2.5 text-sm font-semibold bg-slate-950 text-white rounded-lg cursor-pointer"><Save className="w-4 h-4" /> Save & Restart</button>
         </form>
       )}
 
       {/* ADD JOB MODAL */}
       {showAdd && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleCreateJob}
-            className="bg-white rounded-2xl max-w-xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto"
-          >
+          <form onSubmit={handleCreateJob} className="bg-white rounded-2xl max-w-xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-xl font-bold text-slate-950">Publish Verified Job</h2>
-              <button type="button" onClick={() => setShowAdd(false)} className="cursor-pointer">
-                <X className="w-5 h-5" />
-              </button>
+              <button type="button" onClick={() => setShowAdd(false)} className="cursor-pointer"><X className="w-5 h-5" /></button>
             </div>
             <input required placeholder="Job title" value={newTitle} onChange={(e) => setNewTitle(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
-            <input required placeholder="Organisation (e.g. ISRO, TCS, SBI)" value={newOrg} onChange={(e) => setNewOrg(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+            <input required placeholder="Organisation" value={newOrg} onChange={(e) => setNewOrg(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
             <div className="grid sm:grid-cols-2 gap-3">
               <select value={newSector} onChange={(e) => setNewSector(e.target.value as OpportunitySector)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
                 <option value="government">Government</option>
@@ -728,13 +910,11 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
                 <option value="research">Research</option>
               </select>
               <select value={newCategory} onChange={(e) => setNewCategory(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
-                {OPPORTUNITY_CATEGORIES.map((c) => (
-                  <option key={c.id} value={c.label}>{c.label}</option>
-                ))}
+                {OPPORTUNITY_CATEGORIES.map((c) => <option key={c.id} value={c.label}>{c.label}</option>)}
               </select>
-              <input placeholder="Location (default: All India)" value={newLocation} onChange={(e) => setNewLocation(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+              <input placeholder="Location" value={newLocation} onChange={(e) => setNewLocation(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
               <input type="date" value={newEndDate} onChange={(e) => setNewEndDate(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
-              <input placeholder="Vacancies (e.g. 120)" value={newVacancies} onChange={(e) => setNewVacancies(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+              <input placeholder="Vacancies" value={newVacancies} onChange={(e) => setNewVacancies(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
               <input placeholder="Salary / Stipend" value={newSalary} onChange={(e) => setNewSalary(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
             </div>
             <input required type="url" placeholder="Official Apply URL (https://...)" value={newApplyUrl} onChange={(e) => setNewApplyUrl(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />

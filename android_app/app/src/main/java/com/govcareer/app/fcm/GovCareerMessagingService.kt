@@ -1,4 +1,4 @@
-package in.govcareer.app.fcm
+package com.govcareer.app.fcm
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,24 +8,37 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
-import in.govcareer.app.MainActivity
+import com.govcareer.app.BuildConfig
+import com.govcareer.app.MainActivity
+import org.json.JSONObject
+import java.net.URL
+import javax.net.ssl.HttpsURLConnection
 
+/**
+ * Handles background & closed-app FCM push notifications on channel "gov_jobs_verified" (matching base.apk)
+ * with deep-link routing directly into the matching job screen.
+ */
 class GovCareerMessagingService : FirebaseMessagingService() {
+
     override fun onMessageReceived(message: RemoteMessage) {
-        val title = message.notification?.title ?: message.data["title"] ?: "GovCareer Update"
-        val body = message.notification?.body ?: message.data["body"] ?: "A verified opportunity has been updated."
+        val title = message.notification?.title ?: message.data["title"] ?: "GovCareer Job Alert"
+        val body = message.notification?.body ?: message.data["body"] ?: "A verified opportunity has been posted or updated."
         val opportunityId = message.data["opportunityId"].orEmpty()
 
-        val channelId = "govcareer_alerts"
+        val channelId = "gov_jobs_verified"
         val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 channelId,
-                "Verified Opportunity Alerts",
-                NotificationManager.IMPORTANCE_DEFAULT,
-            )
+                "Verified GovCareer Alerts",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "New jobs, Indian Army/Agniveer alerts, deadline reminders & updates."
+                enableVibration(true)
+            }
             mgr.createNotificationChannel(channel)
         }
 
@@ -34,6 +47,7 @@ class GovCareerMessagingService : FirebaseMessagingService() {
         } else {
             Intent(this, MainActivity::class.java)
         }.apply {
+            putExtra("opportunityId", opportunityId)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
 
@@ -48,6 +62,8 @@ class GovCareerMessagingService : FirebaseMessagingService() {
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(title)
             .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()
@@ -56,27 +72,28 @@ class GovCareerMessagingService : FirebaseMessagingService() {
     }
 
     override fun onNewToken(token: String) {
-        // Persist token locally for retry on next sign-in (separate Android Firebase config via google-services.json)
         val prefs = getSharedPreferences("govcareer_fcm", Context.MODE_PRIVATE)
         prefs.edit().putString("fcm_token", token).putBoolean("fcm_synced", false).apply()
 
-        val user = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser ?: return
-        val baseUrl = in.govcareer.app.BuildConfig.API_BASE_URL.trimEnd('/')
+        val user = FirebaseAuth.getInstance().currentUser ?: return
+        val baseUrl = BuildConfig.API_BASE_URL.trimEnd('/')
         if (!baseUrl.startsWith("https://")) return
 
         user.getIdToken(false).addOnSuccessListener { result ->
             val idToken = result.token ?: return@addOnSuccessListener
             Thread {
                 try {
-                    val bodyJson = org.json.JSONObject()
+                    val bodyJson = JSONObject()
                         .put("token", token)
                         .put("platform", "android")
+                        .put("deviceModel", "${Build.MANUFACTURER} ${Build.MODEL}")
+                        .put("appVersion", BuildConfig.VERSION_NAME)
                         .toString()
-                    val conn = java.net.URL("$baseUrl/api/fcm/register-token").openConnection() as javax.net.ssl.HttpsURLConnection
+                    val conn = URL("$baseUrl/api/fcm/register-token").openConnection() as HttpsURLConnection
                     conn.requestMethod = "POST"
                     conn.doOutput = true
-                    conn.connectTimeout = 8000
-                    conn.readTimeout = 8000
+                    conn.connectTimeout = 10_000
+                    conn.readTimeout = 10_000
                     conn.setRequestProperty("Content-Type", "application/json")
                     conn.setRequestProperty("Authorization", "Bearer $idToken")
                     conn.outputStream.use { it.write(bodyJson.toByteArray(Charsets.UTF_8)) }
@@ -85,7 +102,7 @@ class GovCareerMessagingService : FirebaseMessagingService() {
                     }
                     conn.disconnect()
                 } catch (_: Exception) {
-                    // Will retry cleanly on next app launch or token refresh
+                    // Retries cleanly on next app open
                 }
             }.start()
         }
