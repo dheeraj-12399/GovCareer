@@ -82,13 +82,16 @@ data class TrackerEntry(
  */
 class GovCareerApiRepository(private val context: Context) {
     private val auth = FirebaseAuth.getInstance()
-    private val prefs = context.getSharedPreferences("govcareer_cache", Context.MODE_PRIVATE)
+    private val localDb = GovCareerLocalDb(context)
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val baseUrl = BuildConfig.API_BASE_URL.trimEnd('/')
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
+
+    fun getLastSyncTimeMs(): Long = localDb.getLastSyncMs()
 
     private suspend fun getIdTokenOrNull(): String? = try {
         auth.currentUser?.getIdToken(false)?.await()?.token
@@ -118,7 +121,7 @@ class GovCareerApiRepository(private val context: Context) {
                     val items = body.optJSONArray("items") ?: JSONArray()
                     val parsed = (0 until items.length()).mapNotNull { i -> parseOpportunity(items.optJSONObject(i)) }
                     if (query.isBlank() && category.isBlank() && !defenceOnly) {
-                        prefs.edit().putString("opps_json", items.toString()).apply()
+                        localDb.replaceCachedOpportunities(parsed, System.currentTimeMillis())
                     }
                     parsed
                 }
@@ -337,13 +340,5 @@ class GovCareerApiRepository(private val context: Context) {
         )
     }
 
-    private fun loadCachedOpportunities(): List<Opportunity> {
-        val raw = prefs.getString("opps_json", null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(raw)
-            (0 until arr.length()).mapNotNull { parseOpportunity(arr.optJSONObject(it)) }
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
+    private fun loadCachedOpportunities(): List<Opportunity> = localDb.getCachedOpportunities()
 }

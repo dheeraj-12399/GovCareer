@@ -255,7 +255,7 @@ export const AuthPage: React.FC<{ onNavigate: (route: AppRoute) => void }> = ({ 
 
           <div className="pt-4 border-t border-slate-200 text-xs text-slate-500 leading-relaxed">
             <p>
-              Secure accounts with encrypted <span className="font-mono">scrypt</span> password hashing. Never enter Aadhaar, PAN, or bank details on GovCareer.
+              Your account is protected with secure authentication. Never share Aadhaar, PAN, or bank details on GovCareer.
             </p>
           </div>
         </div>
@@ -596,7 +596,7 @@ export const ProfilePage: React.FC<{ onNavigate: (route: AppRoute) => void }> = 
   };
 
   const handleBrowserNotificationPermission = async () => {
-    setSavedNotice('Enabling mobile Web Push alerts…');
+    setSavedNotice('Enabling browser job alerts…');
     const res = await enableWebPushNotifications(preferredCategories);
     if (res.ok) {
       setPushEnabled(true);
@@ -1329,7 +1329,7 @@ export const NotificationsPage: React.FC<{ onNavigate: (route: AppRoute) => void
         <div className="flex items-start justify-between gap-4">
           <div className="space-y-1">
             <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-300">
-              <Bell className="w-4 h-4" /> Real VAPID Web Push (Zero Setup Required)
+              <Bell className="w-4 h-4" /> Instant Job Alerts
             </div>
             <h2 className="font-display text-xl font-bold">Get job alerts directly on your phone</h2>
             <p className="text-xs text-slate-300 leading-relaxed max-w-xl">

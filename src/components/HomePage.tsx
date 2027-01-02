@@ -97,12 +97,10 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate, onSelectOpportun
     setSyncing(true);
     setSyncNote('');
     try {
-      const resp = await fetch('/api/live-sync', { method: 'POST' });
-      const data = (await resp.json()) as { summary?: string };
-      setSyncNote(data.summary || 'Synced latest live jobs.');
       await refreshPublicData();
+      setSyncNote('Latest open jobs refreshed.');
     } catch {
-      setSyncNote('Could not refresh live feeds right now.');
+      setSyncNote('Could not refresh jobs right now.');
     } finally {
       setSyncing(false);
     }

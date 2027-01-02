@@ -175,7 +175,7 @@ export const StaticPages: React.FC<StaticPageProps> = ({ page, onNavigate }) => 
             We never request Aadhaar numbers, PAN cards, bank details, or government identity documents for ordinary account creation or job discovery.
           </p>
           <p>
-            Personal profile records are isolated in Firestore so only you (and authorised platform administrators for account safety) can access your private profile. You may update or remove optional fields at any time from your Career Profile page.
+            Personal profile records are protected so only you (and authorised administrators for account safety) can access your private profile. You may update your preferences or delete your account at any time.
           </p>
         </article>
       )}

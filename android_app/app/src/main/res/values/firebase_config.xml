@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Public Firebase Android client configuration matching installed base.apk (com.govcareer.app, project skillful-braid-cqvh5) -->
+    <!-- No secrets or service-account credentials are stored here. -->
+    <string name="google_app_id" translatable="false">1:54457537717:android:3865eefd234ac4ad979afc</string>
+    <string name="gcm_defaultSenderId" translatable="false">54457537717</string>
+    <string name="google_api_key" translatable="false">AIzaSyDA4WohBaBgOuhgkhfxfy9gJtN9YZYLCyY</string>
+    <string name="google_crash_reporting_api_key" translatable="false">AIzaSyDA4WohBaBgOuhgkhfxfy9gJtN9YZYLCyY</string>
+    <string name="google_storage_bucket" translatable="false">skillful-braid-cqvh5.firebasestorage.app</string>
+    <string name="project_id" translatable="false">skillful-braid-cqvh5</string>
+    <string name="default_web_client_id" translatable="false">54457537717-knqtgbgqv4e14sc4tmrf9ummcq61hmp3.apps.googleusercontent.com</string>
+</resources>

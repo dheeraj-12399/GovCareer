@@ -39,11 +39,24 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
 }
 
 export async function fetchFcmConfig(): Promise<FcmPublicConfig> {
-  const resp = await fetch('/api/fcm/config', { cache: 'no-store' });
+  const resp = await fetch('/api/push/config', { cache: 'no-store' });
   if (!resp.ok) {
-    throw new Error(`Unable to fetch push notification config (HTTP ${resp.status}).`);
+    throw new Error(`Unable to fetch alert configuration (HTTP ${resp.status}).`);
   }
-  return (await resp.json()) as FcmPublicConfig;
+  const d = (await resp.json()) as { webPushReady?: boolean; vapidPublicKey?: string; serviceWorkerUrl?: string };
+  return {
+    projectId: '',
+    messagingSenderId: '',
+    appId: '',
+    storageBucket: '',
+    httpV1Ready: false,
+    vapidConfigured: Boolean(d.webPushReady && d.vapidPublicKey),
+    vapidKey: d.vapidPublicKey ?? '',
+    serviceAccountConfigured: false,
+    serviceAccountError: '',
+    serviceWorkerUrl: d.serviceWorkerUrl || '/sw.js',
+    missing: [],
+  };
 }
 
 export async function registerMessagingServiceWorker(swUrl = '/sw.js'): Promise<ServiceWorkerRegistration> {

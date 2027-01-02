@@ -151,11 +151,11 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
       const [allJobs, feedResp, dupResp, cmpResp, repList, healthResp, setResp, usrList, relList] =
         await Promise.all([
           listAllOpportunitiesForStaff(),
-          fetch('/api/live-feeds').then((r) => r.json()).catch(() => ({ feeds: [] })),
+          authFetch('/api/live-feeds').then((r) => (r.ok ? r.json() : { feeds: [] })).catch(() => ({ feeds: [] })),
           authFetch('/api/admin/duplicates').then((r) => (r.ok ? r.json() : { groups: [] })).catch(() => ({ groups: [] })),
           authFetch('/api/admin/campaigns').then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
           listLinkReportsForStaff().catch(() => [] as LinkReport[]),
-          fetch('/api/health').then((r) => r.json()).catch(() => null),
+          isAdmin ? authFetch('/api/admin/health').then((r) => (r.ok ? r.json() : null)).catch(() => null) : Promise.resolve(null),
           isAdmin ? authFetch('/api/admin/settings').then((r) => (r.ok ? r.json() : null)).catch(() => null) : Promise.resolve(null),
           isAdmin ? listAllUsers().catch(() => [] as UserProfile[]) : Promise.resolve([] as UserProfile[]),
           isAdmin ? listAllAppReleases().catch(() => [] as AppRelease[]) : Promise.resolve([] as AppRelease[]),
@@ -316,30 +316,43 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
   const handleInspectApk = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setApkCheckNote('');
+    setApkCheckNote('Uploading & verifying signed APK on server…');
     if (!file.name.toLowerCase().endsWith('.apk')) {
       setApkCheckNote('Rejected: select a valid .apk file.');
       return;
     }
-    const buf = await file.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) {
-      setApkCheckNote('Rejected: invalid APK ZIP magic header.');
-      return;
+    try {
+      const resp = await authFetch('/api/admin/releases/upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/vnd.android.package-archive',
+          'x-apk-filename': file.name,
+        },
+        body: file,
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        storageRef?: string;
+        fileSizeBytes?: number;
+        sha256Checksum?: string;
+        error?: string;
+      };
+      if (!resp.ok) {
+        setApkCheckNote(`Rejected: ${data.error || `HTTP ${resp.status}`}`);
+        return;
+      }
+      setRelUrl(data.storageRef || '');
+      setRelSize(String(data.fileSizeBytes || file.size));
+      setRelSha256(data.sha256Checksum || '');
+      setApkCheckNote(`Verified & uploaded signed APK (${formatBytes(data.fileSizeBytes || file.size)}). SHA-256 and storage path auto-filled — enter version & click Save Draft Release.`);
+    } catch (err) {
+      setApkCheckNote(err instanceof Error ? err.message : 'APK upload failed.');
     }
-    const hashBuf = await crypto.subtle.digest('SHA-256', buf);
-    const hex = Array.from(new Uint8Array(hashBuf))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
-    setRelSize(String(file.size));
-    setRelSha256(hex);
-    setApkCheckNote(`Verified APK archive (${formatBytes(file.size)}). SHA-256 auto-filled. Upload this file to HTTPS storage (GitHub Releases / Cloudflare R2 / S3) and paste its HTTPS URL below.`);
   };
 
   const handleRegisterRelease = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!relUrl.startsWith('https://')) {
-      setStatusMsg('APK download URL must start with https://');
+    if (!relUrl.startsWith('https://') && !relUrl.startsWith('local:')) {
+      setStatusMsg('Upload a signed .apk file above or enter a valid https:// URL.');
       return;
     }
     if (!/^[a-fA-F0-9]{64}$/.test(relSha256.trim())) {
@@ -773,7 +786,7 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
               <input required placeholder="Version Name (e.g. 1.1.0)" value={relVerName} onChange={(e) => setRelVerName(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
               <input required type="number" min={1} placeholder="Version Code (e.g. 2)" value={relVerCode} onChange={(e) => setRelVerCode(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
               <input placeholder="Min Android" value={relMinAndroid} onChange={(e) => setRelMinAndroid(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
-              <input required type="url" placeholder="HTTPS APK Storage URL (GitHub Release / R2 / S3)" value={relUrl} onChange={(e) => setRelUrl(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg sm:col-span-2" />
+              <input required type="text" placeholder="Uploaded storage ref (local:...) or HTTPS APK URL" value={relUrl} onChange={(e) => setRelUrl(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg sm:col-span-2" />
               <input type="number" placeholder="File Size (bytes)" value={relSize} onChange={(e) => setRelSize(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
               <input required placeholder="APK File SHA-256 (64 hex chars)" value={relSha256} onChange={(e) => setRelSha256(e.target.value)} className="px-3 py-2 text-sm border border-slate-300 rounded-lg sm:col-span-2 font-mono" />
               <select value={relType} onChange={(e) => setRelType(e.target.value as 'optional' | 'critical')} className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
@@ -799,7 +812,19 @@ export const AdminConsole: React.FC<{ onNavigate: (route: AppRoute) => void }> =
                     <div className="text-xs text-slate-500">{r.packageName} · {formatBytes(r.fileSizeBytes)} · {r.downloadCount} downloads · {r.status}</div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    {!r.isCurrent && (
+                    {r.isCurrent ? (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await authFetch(`/api/app/releases/${encodeURIComponent(r.id)}/unpublish`, { method: 'POST' });
+                          setStatusMsg(`Unpublished v${r.versionName}.`);
+                          await loadAll();
+                        }}
+                        className="px-3 py-1.5 text-xs font-semibold bg-amber-100 text-amber-900 rounded-lg cursor-pointer"
+                      >
+                        Unpublish
+                      </button>
+                    ) : (
                       <button
                         type="button"
                         onClick={async () => {

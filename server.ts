@@ -332,13 +332,22 @@ const app = express();
 app.use(express.json({ limit: '2mb' }));
 app.use(attachUser);
 
-// ── Health & Live Stats ──────────────────────────────────────────────────────
+// ── Public Health Check (Sanitized — zero internal backend details!) ─────────
 app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    status: 'healthy',
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// ── Admin-Only System Diagnostics ────────────────────────────────────────────
+app.get('/api/admin/health', requireAdmin, (_req, res) => {
   const db = getDb();
   const activeCount = (
     db
       .prepare(
-        `SELECT COUNT(*) as cnt FROM opportunities WHERE status IN ('published','upcoming','closing_soon','postponed')`
+        `SELECT COUNT(*) as cnt FROM opportunities WHERE status IN ('published','upcoming','closing_soon','postponed') AND isTestData = 0`
       )
       .get() as { cnt: number }
   ).cnt;
@@ -356,46 +365,42 @@ app.get('/api/health', (_req, res) => {
 
   res.json({
     ok: true,
-    service: 'GovCareer Full-Stack API',
+    service: 'GovCareer API',
     database: 'sqlite',
-    dbPath: path.basename(DB_PATH),
     nodeVersion: process.version,
     uptimeSeconds: Math.round(process.uptime()),
     memoryRssMb: Math.round(mem.rss / (1024 * 1024)),
     heapUsedMb: Math.round(mem.heapUsed / (1024 * 1024)),
     geminiConfigured: isGeminiConfigured(),
-    fcmConfigured: false,
     webPushConfigured: push.webPushReady,
+    fcmHttpV1Ready: push.fcmHttpV1Ready,
     pushSubscriptions: push.activeSubscriptions,
+    registeredAndroidDevices: push.registeredAndroidDevices,
     telegramConfigured: push.telegramConfigured && push.telegramEnabled,
     activeSseConnections: getActiveSseCount(),
     activeJobs: activeCount,
     expiredRemovedJobs: expiredCount,
     officialSources: sourcesCount,
-    workerSecretConfigured: Boolean(process.env.WORKER_API_SECRET?.trim()),
-    firebaseProjectId: 'self-hosted-sqlite',
     scheduler: sched,
     timestamp: new Date().toISOString(),
   });
 });
 
-app.get('/api/worker/status', requireAuth, (_req, res) => {
+app.get('/api/worker/status', requireAdmin, (_req, res) => {
   const sched = getSchedulerStatus();
   const push = getPushPublicStatus();
   res.json({
-    runtimeMode: 'integrated_sqlite_scheduler_sse_webpush',
+    runtimeMode: 'integrated_scheduler_sse_fcm_webpush',
     uptimeSeconds: Math.round(process.uptime()),
     memoryRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
     operational: {
       realtimeSseBroadcast: true,
-      sqliteWalDatabase: true,
       ssrfSafeHtmlAndPdfCollector: true,
       rssAndJsonFeedAutoImport: true,
       sha256ChangeDetection: true,
-      verificationQueueGate: true,
       automaticDeadlineExpirySweeper: sched.autoExpiryEnabled,
-      inAppTargetedAlerts: true,
-      vapidWebPushMobileAlerts: push.webPushReady,
+      fcmHttpV1: push.fcmHttpV1Ready,
+      webPushReady: push.webPushReady,
       geminiExtraction: isGeminiConfigured(),
       telegramMobileBot: push.telegramEnabled && push.telegramConfigured,
     },
@@ -611,16 +616,11 @@ app.delete('/api/auth/account', requireAuth, (req: AuthedRequest, res) => {
   res.json({ ok: true, message: 'Your GovCareer account and personal data have been deleted.' });
 });
 
-// Public Firebase Auth client config endpoint (zero secrets!)
+// Public Auth client identifiers ONLY (zero internal database IDs or secrets!)
 app.get('/api/auth/config', (_req, res) => {
   res.json({
-    projectId: firebaseConfig.projectId,
-    authDomain: firebaseConfig.authDomain,
-    oAuthClientId: firebaseConfig.oAuthClientId,
     androidPackageName: 'com.govcareer.app',
-    androidAppId: '1:54457537717:android:3865eefd234ac4ad979afc',
     googleSignInEnabled: true,
-    firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
   });
 });
 
@@ -702,7 +702,10 @@ app.get('/api/opportunities/:id', (req, res) => {
   res.json({
     opportunity: opp,
     changes: changes.map((c) => ({
-      ...c,
+      id: c.id,
+      changeType: c.changeType,
+      summary: c.summary,
+      createdAt: c.createdAt,
       changedFields: (() => {
         try {
           return JSON.parse(String(c.changedFields || '[]'));
@@ -944,16 +947,16 @@ app.delete('/api/opportunities/:id', requireAdmin, (req: AuthedRequest, res) => 
   res.json({ ok: true });
 });
 
-// ── Real-World Live Job Feeds Sync ──────────────────────────────────────────
-app.get('/api/live-feeds', (_req, res) => {
+// ── Live Job Feeds Sync (Staff/Admin ONLY — never exposed publicly!) ─────────
+app.get('/api/live-feeds', requireStaff, (_req, res) => {
   res.json({
     feeds: LIVE_REAL_FEEDS,
     scheduler: getSchedulerStatus(),
   });
 });
 
-app.post('/api/live-sync', async (req: AuthedRequest, res) => {
-  const actor = req.authUser?.email || 'manual-refresh';
+app.post('/api/live-sync', requireStaff, async (req: AuthedRequest, res) => {
+  const actor = req.authUser?.email || 'admin-sync';
   const result = await syncAllLiveFeeds({
     actor,
     notifyNew: Boolean(req.body?.notifyNew),
@@ -1031,12 +1034,13 @@ app.put('/api/admin/settings', requireAdmin, (req: AuthedRequest, res) => {
 });
 
 // ── Official Sources & Collector ─────────────────────────────────────────────
+// Public directory returns only clean non-internal portal fields
 app.get('/api/sources', (_req, res) => {
   const db = getDb();
   const rows = db
-    .prepare('SELECT * FROM sources WHERE active = 1 ORDER BY name ASC LIMIT 300')
-    .all() as Array<Record<string, unknown>>;
-  res.json({ items: rows.map((r) => rowToSource(r)!) });
+    .prepare('SELECT id, name, organisation, category, state, websiteUrl FROM sources WHERE active = 1 ORDER BY name ASC LIMIT 300')
+    .all();
+  res.json({ items: rows });
 });
 
 app.post('/api/sources', requireAdmin, (req: AuthedRequest, res) => {
@@ -1295,28 +1299,29 @@ app.post('/api/ai/extract-opportunity', requireStaff, async (req: AuthedRequest,
   }
 });
 
-// ── Real Mobile Web Push Notifications (RFC 8291 VAPID) ──────────────────────
+// ── Public Push Key (Sanitized — zero internal diagnostics or secret names!) ──
 app.get('/api/push/config', (_req, res) => {
-  res.json(getPushPublicStatus());
-});
-
-app.get('/api/fcm/config', (_req, res) => {
   const push = getPushPublicStatus();
   res.json({
-    projectId: 'govcareer-webpush',
-    messagingSenderId: 'vapid-native',
-    appId: 'govcareer-pwa',
-    storageBucket: '',
-    httpV1Ready: false,
+    webPushReady: push.webPushReady,
+    vapidPublicKey: push.vapidPublicKey,
+    serviceWorkerUrl: push.serviceWorkerUrl,
+  });
+});
+
+// Admin-only full push/FCM diagnostics
+app.get('/api/fcm/config', requireAdmin, (_req, res) => {
+  const push = getPushPublicStatus();
+  res.json({
+    fcmHttpV1Ready: push.fcmHttpV1Ready,
     vapidConfigured: push.webPushReady,
     vapidKey: push.vapidPublicKey,
-    serviceAccountConfigured: false,
-    serviceAccountError: 'Native VAPID Web Push is active and ready without Firebase service account setup.',
-    serviceWorkerUrl: '/sw.js',
     activeSubscriptions: push.activeSubscriptions,
+    registeredAndroidDevices: push.registeredAndroidDevices,
+    androidChannelId: push.androidChannelId,
     telegramConfigured: push.telegramConfigured,
     telegramEnabled: push.telegramEnabled,
-    missing: [],
+    serviceWorkerUrl: '/sw.js',
     checkedAt: push.checkedAt,
   });
 });
@@ -1814,12 +1819,42 @@ app.post('/api/admin/purge-test-data', requireAdmin, (_req, res) => {
   res.json({ deleted: r.changes });
 });
 
-// ── Android App Release Management (SQLite-backed, aligned to com.govcareer.app) ──
+// ── Android App Release Management (Real Signed APK Storage + HTTPS Gateway) ──
+const RELEASES_DIR = path.resolve(path.dirname(DB_PATH), 'releases');
+fs.mkdirSync(RELEASES_DIR, { recursive: true });
+
+function isApkSignedBuffer(buf: Buffer): boolean {
+  // Check APK Signature Scheme v2/v3 magic ("APK Sig Block 42")
+  if (buf.includes(Buffer.from('APK Sig Block 42', 'ascii'))) return true;
+  // Check JAR v1 signature entries inside ZIP directory (META-INF/*.RSA / .DSA / .EC)
+  const latin = buf.toString('latin1');
+  return /META-INF\/[^/\x00]+\.(RSA|DSA|EC)/i.test(latin);
+}
+
 app.get('/api/app/releases/approved', (_req, res) => {
   const rows = getDb()
     .prepare(`SELECT * FROM app_releases WHERE status = 'approved' ORDER BY isCurrent DESC, versionCode DESC LIMIT 30`)
     .all() as Array<Record<string, unknown>>;
-  res.json({ items: rows.map((r) => rowToRelease(r)!) });
+  res.json({
+    items: rows.map((r) => {
+      const rel = rowToRelease(r)!;
+      return {
+        id: rel.id,
+        packageName: rel.packageName,
+        versionName: rel.versionName,
+        versionCode: rel.versionCode,
+        releaseDate: rel.releaseDate,
+        minAndroidVersion: rel.minAndroidVersion,
+        fileSizeBytes: rel.fileSizeBytes,
+        sha256Checksum: rel.sha256Checksum,
+        releaseNotes: rel.releaseNotes,
+        updateType: rel.updateType,
+        isCurrent: rel.isCurrent,
+        downloadCount: rel.downloadCount,
+        apiDownloadUrl: `/api/app/releases/download?releaseId=${encodeURIComponent(String(rel.id))}`,
+      };
+    }),
+  });
 });
 
 app.get('/api/app/releases/history', (_req, res) => {
@@ -1829,7 +1864,24 @@ app.get('/api/app/releases/history', (_req, res) => {
   res.json({
     packageName: 'com.govcareer.app',
     count: rows.length,
-    items: rows.map((r) => rowToRelease(r)!),
+    items: rows.map((r) => {
+      const rel = rowToRelease(r)!;
+      return {
+        id: rel.id,
+        packageName: rel.packageName,
+        versionName: rel.versionName,
+        versionCode: rel.versionCode,
+        releaseDate: rel.releaseDate,
+        minAndroidVersion: rel.minAndroidVersion,
+        fileSizeBytes: rel.fileSizeBytes,
+        sha256Checksum: rel.sha256Checksum,
+        releaseNotes: rel.releaseNotes,
+        updateType: rel.updateType,
+        isCurrent: rel.isCurrent,
+        downloadCount: rel.downloadCount,
+        apiDownloadUrl: `/api/app/releases/download?releaseId=${encodeURIComponent(String(rel.id))}`,
+      };
+    }),
   });
 });
 
@@ -1841,12 +1893,12 @@ app.get('/api/app/releases/latest', (req, res) => {
   if (!row) {
     res.json({
       available: false,
+      appName: 'GovCareer',
       packageName: 'com.govcareer.app',
       clientVersionCode: clientCode,
       updateAvailable: false,
       updateRequired: false,
-      message: 'No signed APK release is published yet. Upload a signed release APK in Admin → APK Releases, or install the GovCareer PWA right away.',
-      checkedAt: new Date().toISOString(),
+      message: 'The official signed Android APK is currently being prepared for release.',
     });
     return;
   }
@@ -1854,17 +1906,131 @@ app.get('/api/app/releases/latest', (req, res) => {
   const updateAvailable = Number(rel.versionCode) > clientCode;
   res.json({
     available: true,
-    ...rel,
-    downloadUrl: rel.objectStorageUrl,
+    appName: 'GovCareer',
+    id: rel.id,
+    packageName: rel.packageName,
+    versionName: rel.versionName,
+    versionCode: rel.versionCode,
+    releaseDate: rel.releaseDate,
+    minAndroidVersion: rel.minAndroidVersion,
+    fileSizeBytes: rel.fileSizeBytes,
+    sha256Checksum: rel.sha256Checksum,
+    releaseNotes: rel.releaseNotes,
+    updateType: rel.updateType,
+    isCurrent: rel.isCurrent,
+    downloadCount: rel.downloadCount,
     apiDownloadUrl: `/api/app/releases/download?releaseId=${encodeURIComponent(String(rel.id))}`,
     clientVersionCode: clientCode,
     updateAvailable,
     updateRequired: updateAvailable && rel.updateType === 'critical',
-    checkedAt: new Date().toISOString(),
   });
 });
 
-// Safe APK download gateway — verifies PK ZIP header & never serves HTML as APK!
+// Admin-only REAL signed APK binary upload (stores safely in data/releases/, never public/)
+app.post(
+  '/api/admin/releases/upload',
+  requireAdmin,
+  express.raw({ type: ['application/vnd.android.package-archive', 'application/octet-stream'], limit: '150mb' }),
+  (req: AuthedRequest, res) => {
+    const buf = req.body as Buffer;
+    if (!Buffer.isBuffer(buf) || buf.length < 1024) {
+      res.status(400).json({ error: 'Upload a valid signed Android .apk binary file.' });
+      return;
+    }
+    if (buf[0] !== 0x50 || buf[1] !== 0x4b || buf[2] !== 0x03 || buf[3] !== 0x04) {
+      res.status(400).json({ error: 'Invalid file: missing Android APK ZIP signature (PK\\x03\\x04).' });
+      return;
+    }
+    if (!isApkSignedBuffer(buf)) {
+      res.status(400).json({ error: 'Rejected: unsigned APK detected. Sign your release APK with jarsigner/apksigner before uploading.' });
+      return;
+    }
+
+    const rawName = String(req.headers['x-apk-filename'] ?? 'GovCareer.apk').replace(/[^a-zA-Z0-9._-]/g, '');
+    const safeFile = `${Date.now()}-${rawName.endsWith('.apk') ? rawName : `${rawName}.apk`}`;
+    const destPath = path.join(RELEASES_DIR, safeFile);
+    fs.writeFileSync(destPath, buf);
+
+    const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+    res.json({
+      ok: true,
+      storageRef: `local:${safeFile}`,
+      fileSizeBytes: buf.length,
+      sha256Checksum: sha256,
+      signed: true,
+    });
+  }
+);
+
+function serveLocalApkFile(req: Request, res: Response, row: Record<string, unknown>, isHead: boolean): boolean {
+  const storageUrl = String(row.objectStorageUrl ?? '');
+  if (!storageUrl.startsWith('local:')) return false;
+  const fileName = path.basename(storageUrl.slice('local:'.length));
+  const fullPath = path.join(RELEASES_DIR, fileName);
+  if (!fs.existsSync(fullPath)) {
+    res.status(404).json({ error: 'APK file is temporarily unavailable.' });
+    return true;
+  }
+  const stat = fs.statSync(fullPath);
+  const totalSize = stat.size;
+  const safeName = `GovCareer-v${String(row.versionName).replace(/[^a-zA-Z0-9._-]/g, '')}.apk`;
+
+  res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+  res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-APK-SHA256', String(row.sha256Checksum ?? ''));
+  res.setHeader('Accept-Ranges', 'bytes');
+
+  if (isHead) {
+    res.setHeader('Content-Length', String(totalSize));
+    res.status(200).end();
+    return true;
+  }
+
+  getDb().prepare('UPDATE app_releases SET downloadCount = downloadCount + 1 WHERE id = ?').run(String(row.id));
+
+  const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : '';
+  const match = rangeHeader.match(/^bytes=(\d*)-(\d*)$/);
+  if (match) {
+    const start = match[1] ? Number(match[1]) : 0;
+    const end = match[2] ? Math.min(Number(match[2]), totalSize - 1) : totalSize - 1;
+    if (start >= totalSize || start > end) {
+      res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+      return true;
+    }
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+    res.setHeader('Content-Length', String(end - start + 1));
+    fs.createReadStream(fullPath, { start, end }).pipe(res);
+    return true;
+  }
+
+  res.setHeader('Content-Length', String(totalSize));
+  fs.createReadStream(fullPath).pipe(res);
+  return true;
+}
+
+app.head('/api/app/releases/download', (req, res) => {
+  const releaseId = typeof req.query.releaseId === 'string' ? req.query.releaseId.trim() : '';
+  const db = getDb();
+  const row = (
+    releaseId
+      ? db.prepare(`SELECT * FROM app_releases WHERE id = ? AND status = 'approved'`).get(releaseId)
+      : db.prepare(`SELECT * FROM app_releases WHERE status = 'approved' ORDER BY isCurrent DESC, versionCode DESC LIMIT 1`).get()
+  ) as Record<string, unknown> | undefined;
+  if (!row) {
+    res.status(404).end();
+    return;
+  }
+  if (!serveLocalApkFile(req, res, row, true)) {
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('X-APK-SHA256', String(row.sha256Checksum ?? ''));
+    if (Number(row.fileSizeBytes) > 0) res.setHeader('Content-Length', String(row.fileSizeBytes));
+    res.status(200).end();
+  }
+});
+
+// Safe APK download gateway — serves local signed APK or proxies HTTPS storage
 app.get('/api/app/releases/download', async (req, res) => {
   const releaseId = typeof req.query.releaseId === 'string' ? req.query.releaseId.trim() : '';
   const db = getDb();
@@ -1874,13 +2040,15 @@ app.get('/api/app/releases/download', async (req, res) => {
       : db.prepare(`SELECT * FROM app_releases WHERE status = 'approved' ORDER BY isCurrent DESC, versionCode DESC LIMIT 1`).get()
   ) as Record<string, unknown> | undefined;
   if (!row) {
-    res.status(404).json({ error: 'No approved signed APK release found yet.' });
+    res.status(404).json({ error: 'No approved signed APK release is currently published.' });
     return;
   }
+  if (serveLocalApkFile(req, res, row, false)) return;
+
   const urlStr = String(row.objectStorageUrl ?? '').trim();
   const safeUrl = await isSafeExternalUrl(urlStr);
   if (!safeUrl || safeUrl.protocol !== 'https:') {
-    res.status(400).json({ error: 'APK storage URL must be a valid production HTTPS link.' });
+    res.status(400).json({ error: 'APK download source is unavailable.' });
     return;
   }
   try {
@@ -1889,14 +2057,14 @@ app.get('/api/app/releases/download', async (req, res) => {
     });
     const ct = (upstream.headers.get('content-type') ?? '').toLowerCase();
     if (!upstream.ok || !upstream.body || ct.includes('text/html')) {
-      res.status(502).json({ error: 'Upstream storage did not return a valid Android APK file.' });
+      res.status(502).json({ error: 'Download source did not return a valid Android APK file.' });
       return;
     }
     const reader = upstream.body.getReader();
     const first = await reader.read();
     if (first.done || !first.value || first.value[0] !== 0x50 || first.value[1] !== 0x4b) {
       await reader.cancel();
-      res.status(502).json({ error: 'Downloaded file failed APK signature check (not a valid ZIP/APK archive).' });
+      res.status(502).json({ error: 'Downloaded file failed APK integrity verification.' });
       return;
     }
     db.prepare('UPDATE app_releases SET downloadCount = downloadCount + 1 WHERE id = ?').run(String(row.id));
@@ -1905,6 +2073,8 @@ app.get('/api/app/releases/download', async (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-APK-SHA256', String(row.sha256Checksum ?? ''));
+    const len = upstream.headers.get('content-length');
+    if (len && /^\d+$/.test(len)) res.setHeader('Content-Length', len);
     res.write(Buffer.from(first.value));
     while (true) {
       const { done, value } = await reader.read();
@@ -1914,9 +2084,9 @@ app.get('/api/app/releases/download', async (req, res) => {
       }
     }
     res.end();
-  } catch (err) {
+  } catch {
     if (!res.headersSent) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'APK download proxy error.' });
+      res.status(502).json({ error: 'Download interrupted. Please try again.' });
     }
   }
 });
@@ -1975,6 +2145,21 @@ app.post('/api/app/releases', requireAdmin, (req: AuthedRequest, res) => {
 
 app.post('/api/app/releases/:id/publish', requireAdmin, (req: AuthedRequest, res) => {
   const db = getDb();
+  const row = db.prepare('SELECT objectStorageUrl, sha256Checksum FROM app_releases WHERE id = ?').get(req.params.id) as
+    | { objectStorageUrl: string; sha256Checksum: string }
+    | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Release not found.' });
+    return;
+  }
+  if (!/^[a-f0-9]{64}$/i.test(row.sha256Checksum || '')) {
+    res.status(400).json({ error: 'Cannot publish release without a valid 64-character SHA-256 checksum.' });
+    return;
+  }
+  if (!row.objectStorageUrl.startsWith('https://') && !row.objectStorageUrl.startsWith('local:')) {
+    res.status(400).json({ error: 'Release must have an uploaded signed APK or valid HTTPS URL.' });
+    return;
+  }
   const now = new Date().toISOString();
   db.prepare('UPDATE app_releases SET isCurrent = 0, updatedAt = ?').run(now);
   db.prepare(`UPDATE app_releases SET status = 'approved', isCurrent = 1, approvedBy = ?, updatedAt = ? WHERE id = ?`).run(
@@ -1983,6 +2168,17 @@ app.post('/api/app/releases/:id/publish', requireAdmin, (req: AuthedRequest, res
     req.params.id
   );
   broadcastEvent('releases_changed', { id: req.params.id, published: true });
+  res.json({ ok: true });
+});
+
+app.post('/api/app/releases/:id/unpublish', requireAdmin, (req, res) => {
+  const db = getDb();
+  const now = new Date().toISOString();
+  db.prepare(`UPDATE app_releases SET status = 'disabled', isCurrent = 0, updatedAt = ? WHERE id = ?`).run(
+    now,
+    req.params.id
+  );
+  broadcastEvent('releases_changed', { id: req.params.id, unpublished: true });
   res.json({ ok: true });
 });
 
